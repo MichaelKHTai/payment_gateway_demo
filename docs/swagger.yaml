@@ -1,16 +1,174 @@
 basePath: /
 definitions:
-  main.Pong:
+  api.pong:
     properties:
       message:
         type: string
     type: object
-host: localhost:8089
+  models.ErrorResponse:
+    properties:
+      message:
+        type: string
+    required:
+    - message
+    type: object
+  models.PaymentType:
+    enum:
+    - payment
+    - verification
+    type: string
+    x-enum-varnames:
+    - PaymentTypePayment
+    - PaymentTypeVerification
+  models.PostPaymentRequest:
+    properties:
+      amount:
+        example: 100
+        minimum: 0
+        type: integer
+      card_number:
+        example: "2222405343248877"
+        maxLength: 19
+        minLength: 14
+        type: string
+      currency:
+        example: GBP
+        maxLength: 3
+        minLength: 3
+        type: string
+      cvv:
+        example: "012"
+        maxLength: 4
+        minLength: 3
+        type: string
+      expiry_month:
+        maximum: 12
+        minimum: 1
+        type: integer
+      expiry_year:
+        type: integer
+    required:
+    - amount
+    - card_number
+    - currency
+    - cvv
+    - expiry_month
+    - expiry_year
+    type: object
+  models.PostPaymentResponse:
+    properties:
+      amount:
+        minimum: 0
+        type: integer
+      card_number_last_four:
+        example: "0123"
+        maxLength: 4
+        minLength: 4
+        type: string
+      currency:
+        enum:
+        - GBP
+        - USD
+        - EUR
+        type: string
+      expiry_month:
+        type: integer
+      expiry_year:
+        type: integer
+      id:
+        type: string
+      payment_status:
+        enum:
+        - Authorized
+        - Declined
+        type: string
+      type:
+        $ref: '#/definitions/models.PaymentType'
+    required:
+    - amount
+    - card_number_last_four
+    - currency
+    - expiry_month
+    - expiry_year
+    - id
+    - payment_status
+    - type
+    type: object
+  models.RejectedPaymentResponse:
+    properties:
+      message:
+        type: string
+      payment_status:
+        enum:
+        - Rejected
+        type: string
+    required:
+    - message
+    - payment_status
+    type: object
+host: localhost:8090
 info:
   contact: {}
   description: Interview challenge for building a Payment Gateway - Go version
   title: Payment Gateway Challenge Go
 paths:
+  /api/payments:
+    post:
+      consumes:
+      - application/json
+      description: Expiry months are inclusive in UTC. Currency is normalized to uppercase
+        and must be GBP, USD, or EUR. An amount of zero requests verification.
+      parameters:
+      - description: Payment request
+        in: body
+        name: payment
+        required: true
+        schema:
+          $ref: '#/definitions/models.PostPaymentRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Authorized or declined
+          schema:
+            $ref: '#/definitions/models.PostPaymentResponse'
+        "400":
+          description: Invalid payment request
+          schema:
+            $ref: '#/definitions/models.RejectedPaymentResponse'
+        "500":
+          description: Gateway error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "502":
+          description: The bank did not provide a valid decision
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+      summary: Process a payment or zero-amount verification
+      tags:
+      - payments
+  /api/payments/{id}:
+    get:
+      parameters:
+      - description: Gateway payment ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.PostPaymentResponse'
+        "404":
+          description: Unknown payment ID
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+      summary: Retrieve a payment or verification
+      tags:
+      - payments
   /ping:
     get:
       produces:
@@ -19,7 +177,7 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/main.Pong'
+            $ref: '#/definitions/api.pong'
 securityDefinitions:
   BasicAuth:
     type: basic

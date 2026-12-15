@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"time"
 
+	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/bank"
+	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/handlers"
 	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/repository"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -13,15 +16,24 @@ import (
 )
 
 type Api struct {
-	router       *chi.Mux
-	paymentsRepo *repository.PaymentsRepository
+	router *chi.Mux
 }
 
 func New() *Api {
-	a := &Api{}
-	a.paymentsRepo = repository.NewPaymentsRepository()
-	a.setupRouter()
+	bankClient := bank.NewClient("http://localhost:8080/payments", 5*time.Second)
+	return newAPI(handlers.NewPaymentsHandler(repository.NewPaymentsRepository(), bankClient))
+}
 
+func newAPI(payments *handlers.PaymentsHandler) *Api {
+	a := &Api{router: chi.NewRouter()}
+	a.router.Group(func(r chi.Router) {
+		r.Use(middleware.Logger)
+		r.Get("/ping", a.PingHandler())
+		r.Get("/swagger/*", a.SwaggerHandler())
+	})
+	// The default logger includes the raw URI, which can carry card details.
+	a.router.Post("/api/payments", payments.PostHandler())
+	a.router.Get("/api/payments/{id}", payments.GetHandler())
 	return a
 }
 
@@ -51,14 +63,4 @@ func (a *Api) Run(ctx context.Context, addr string) error {
 	})
 
 	return g.Wait()
-}
-
-func (a *Api) setupRouter() {
-	a.router = chi.NewRouter()
-	a.router.Use(middleware.Logger)
-
-	a.router.Get("/ping", a.PingHandler())
-	a.router.Get("/swagger/*", a.SwaggerHandler())
-
-	a.router.Get("/api/payments/{id}", a.GetPaymentHandler())
 }

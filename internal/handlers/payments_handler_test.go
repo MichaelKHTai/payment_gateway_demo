@@ -1,9 +1,11 @@
 package handlers
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/models"
 	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/repository"
@@ -14,8 +16,9 @@ import (
 func TestGetPaymentHandler(t *testing.T) {
 	payment := models.PostPaymentResponse{
 		Id:                 "test-id",
-		PaymentStatus:      "test-successful-status",
-		CardNumberLastFour: 1234,
+		PaymentStatus:      models.StatusAuthorized,
+		Type:               models.PaymentTypePayment,
+		CardNumberLastFour: "1234",
 		ExpiryMonth:        10,
 		ExpiryYear:         2035,
 		Currency:           "GBP",
@@ -24,19 +27,10 @@ func TestGetPaymentHandler(t *testing.T) {
 	ps := repository.NewPaymentsRepository()
 	ps.AddPayment(payment)
 
-	payments := NewPaymentsHandler(ps)
+	payments := NewPaymentsHandler(ps, nil)
 
 	r := chi.NewRouter()
 	r.Get("/api/payments/{id}", payments.GetHandler())
-
-	httpServer := &http.Server{
-		Addr:    ":8091",
-		Handler: r,
-	}
-
-	go func() error {
-		return httpServer.ListenAndServe()
-	}()
 
 	t.Run("PaymentFound", func(t *testing.T) {
 		// Create a new HTTP request for testing
@@ -68,4 +62,16 @@ func TestGetPaymentHandler(t *testing.T) {
 		// Check the HTTP status code in the response
 		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
+}
+
+func TestValidatePaymentExpiryUsesUTC(t *testing.T) {
+	var request models.PostPaymentRequest
+	err := json.Unmarshal([]byte(`{"card_number":"00000000000001","expiry_month":12,"expiry_year":2030,"currency":"GBP","amount":0,"cvv":"012"}`), &request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zone := time.FixedZone("UTC-05", -5*60*60)
+	lastMinute := time.Date(2030, time.December, 31, 18, 59, 0, 0, zone)
+	assert.Empty(t, validatePayment(request, lastMinute))
+	assert.Equal(t, "card has expired", validatePayment(request, lastMinute.Add(time.Minute)))
 }
