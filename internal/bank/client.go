@@ -80,7 +80,11 @@ func (c *Client) Authorize(ctx context.Context, payment PaymentRequest) (bool, e
 	defer response.Body.Close()
 	responseBody, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if response.StatusCode != http.StatusOK {
-		return false, &ResponseError{StatusCode: response.StatusCode, Body: payment.retainErrorBody(responseBody)}
+		responseError := &ResponseError{StatusCode: response.StatusCode}
+		if err == nil {
+			responseError.Body = payment.retainErrorBody(responseBody)
+		}
+		return false, responseError
 	}
 	if err != nil {
 		return false, err

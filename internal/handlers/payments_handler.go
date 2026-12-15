@@ -133,7 +133,7 @@ func (h *PaymentsHandler) PostHandler() http.HandlerFunc {
 			Id:                 paymentID,
 			PaymentStatus:      status,
 			Type:               paymentType,
-			CardNumberLastFour: bankRequest.CardNumber[len(bankRequest.CardNumber)-4:],
+			CardNumberLastFour: strings.Clone(bankRequest.CardNumber[len(bankRequest.CardNumber)-4:]),
 			ExpiryMonth:        *request.ExpiryMonth,
 			ExpiryYear:         *request.ExpiryYear,
 			Currency:           bankRequest.Currency,

@@ -219,6 +219,7 @@ func TestBankFailureDoesNotCreatePayment(t *testing.T) {
 	}{
 		{"unavailable", 503, `{}`, 503, models.StatusDeclined, 4},
 		{"bank expiry error", 400, `{"error_message":"expired at issuer","card_number":"2222405343240020","cvv":12}`, 400, models.StatusDeclined, 1},
+		{"bank diagnostic with card data", 400, `{"error_message":"invalid card 2222\t4053\t4324\t0020 and security code 12"}`, 400, models.StatusDeclined, 1},
 		{"bank not found", 404, `{"error_message":"bank details"}`, 404, models.StatusDeclined, 1},
 		{"bank internal error", 500, `{}`, 500, models.StatusDeclined, 1},
 		{"redirect", 307, `{}`, 502, models.StatusDeclined, 1},
