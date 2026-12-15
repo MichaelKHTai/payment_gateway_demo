@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,18 +21,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const uuidV4Pattern = `^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`
+
 type trackedPayments struct {
 	*repository.PaymentsRepository
-	saved atomic.Int32
+	started atomic.Int32
+	saved   atomic.Int32
 }
 
-func (s *trackedPayments) AddPayment(payment models.PostPaymentResponse) {
-	s.PaymentsRepository.AddPayment(payment)
-	s.saved.Add(1)
+func (s *trackedPayments) SaveSubmission(submission models.PaymentSubmission) {
+	s.PaymentsRepository.SaveSubmission(submission)
+	if submission.Payment.PaymentStatus == "" {
+		s.started.Add(1)
+	}
+	if submission.Confirmed {
+		s.saved.Add(1)
+	}
 }
 
 func TestPaymentProcessingAndRetrieval(t *testing.T) {
 	expiryYear := time.Now().UTC().Year() + 1
+	store := &trackedPayments{PaymentsRepository: repository.NewPaymentsRepository()}
+	var references sync.Map
 	bankServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodPost, r.Method)
 		assert.Equal(t, "/payments", r.URL.Path)
@@ -39,6 +51,13 @@ func TestPaymentProcessingAndRetrieval(t *testing.T) {
 		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&request)) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		assert.Regexp(t, uuidV4Pattern, request.ReferenceID)
+		_, seen := references.LoadOrStore(request.ReferenceID, request.CardNumber)
+		assert.False(t, seen, "each new submission uses a distinct payment ID")
+		if submission := store.GetSubmission(request.ReferenceID); assert.NotNil(t, submission, "record must exist before the bank call") {
+			assert.Equal(t, request.ReferenceID, submission.Payment.Id)
+			assert.False(t, submission.Confirmed)
 		}
 		assert.Equal(t, fmt.Sprintf("10/%d", expiryYear), request.ExpiryDate)
 		assert.Equal(t, "012", request.CVV)
@@ -61,7 +80,6 @@ func TestPaymentProcessingAndRetrieval(t *testing.T) {
 		}
 	}))
 	t.Cleanup(bankServer.Close)
-	store := &trackedPayments{PaymentsRepository: repository.NewPaymentsRepository()}
 	gateway := newAPI(handlers.NewPaymentsHandler(store, bank.NewClient(bankServer.URL+"/payments", 2*time.Second)))
 
 	t.Run("round trips", func(t *testing.T) {
@@ -83,7 +101,10 @@ func TestPaymentProcessingAndRetrieval(t *testing.T) {
 				require.Equal(t, http.StatusCreated, post.Code, post.Body.String())
 				var payment models.PostPaymentResponse
 				require.NoError(t, json.Unmarshal(post.Body.Bytes(), &payment))
-				require.NotEmpty(t, payment.Id)
+				require.Regexp(t, uuidV4Pattern, payment.Id)
+				bankCard, reported := references.Load(payment.Id)
+				assert.True(t, reported, "the bank reference must equal the payment ID")
+				assert.Equal(t, tc.card, bankCard)
 				assert.Equal(t, models.PostPaymentResponse{
 					Id: payment.Id, PaymentStatus: tc.status, Type: tc.paymentType,
 					CardNumberLastFour: tc.card[len(tc.card)-4:], ExpiryMonth: 10, ExpiryYear: expiryYear,
@@ -95,6 +116,7 @@ func TestPaymentProcessingAndRetrieval(t *testing.T) {
 				assert.NotContains(t, fields, "card_number")
 				assert.NotContains(t, fields, "cvv")
 				assert.NotContains(t, fields, "authorization_code")
+				assert.NotContains(t, fields, "reference_id")
 
 				get := httptest.NewRecorder()
 				gateway.router.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/api/payments/"+payment.Id, nil))
@@ -104,6 +126,7 @@ func TestPaymentProcessingAndRetrieval(t *testing.T) {
 		}
 	})
 	assert.EqualValues(t, 3, store.saved.Load())
+	assert.EqualValues(t, 3, store.started.Load())
 	get := httptest.NewRecorder()
 	gateway.router.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/api/payments/unknown", nil))
 	assert.Equal(t, http.StatusNotFound, get.Code)
@@ -181,58 +204,125 @@ func TestInvalidPaymentsAreRejectedBeforeBankOrStorage(t *testing.T) {
 		reject(t, append(body, []byte(` {}`)...))
 	})
 	assert.Zero(t, calls.Load())
+	assert.Zero(t, store.started.Load())
 	assert.Zero(t, store.saved.Load())
 }
 
 func TestBankFailureDoesNotCreatePayment(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		status       int
-		responseBody string
+		name           string
+		bankStatus     int
+		bankBody       string
+		merchantStatus int
+		paymentStatus  string
+		attempts       int32
 	}{
-		{"unavailable", http.StatusServiceUnavailable, `{}`},
-		{"bank expiry rejection", http.StatusBadRequest, `{"error_message":"expired at issuer"}`},
-		{"redirect", http.StatusTemporaryRedirect, `{}`},
-		{"timeout", 0, ""},
-		{"malformed", http.StatusOK, `{"authorized":true} {}`},
-		{"missing decision", http.StatusOK, `{}`},
-		{"null decision", http.StatusOK, `{"authorized":null}`},
-		{"invalid decision type", http.StatusOK, `{"authorized":"true"}`},
+		{"unavailable", 503, `{}`, 503, models.StatusDeclined, 4},
+		{"bank expiry error", 400, `{"error_message":"expired at issuer","card_number":"2222405343240020","cvv":12}`, 400, models.StatusDeclined, 1},
+		{"bank not found", 404, `{"error_message":"bank details"}`, 404, models.StatusDeclined, 1},
+		{"bank internal error", 500, `{}`, 500, models.StatusDeclined, 1},
+		{"redirect", 307, `{}`, 502, models.StatusDeclined, 1},
+		{"malformed", 200, `{"authorized":true} {}`, 502, models.StatusDeclined, 1},
+		{"missing decision", 200, `{}`, 502, models.StatusDeclined, 1},
+		{"null decision", 200, `{"authorized":null}`, 502, models.StatusDeclined, 1},
+		{"invalid decision type", 200, `{"authorized":"true"}`, 502, models.StatusDeclined, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
+			var reference atomic.Value
 			bankServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if calls.Add(1) > 1 {
-					w.WriteHeader(http.StatusBadRequest)
+				var payment bank.PaymentRequest
+				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&payment)) {
 					return
 				}
-				if tc.status == 0 {
-					_, _ = io.Copy(io.Discard, r.Body)
-					select {
-					case <-r.Context().Done():
-					case <-time.After(2 * time.Second):
-					}
-					return
+				if calls.Add(1) == 1 {
+					reference.Store(payment.ReferenceID)
+				} else {
+					assert.Equal(t, reference.Load(), payment.ReferenceID)
 				}
 				w.Header().Set("Location", "/redirected")
-				w.WriteHeader(tc.status)
-				fmt.Fprint(w, tc.responseBody)
+				w.WriteHeader(tc.bankStatus)
+				fmt.Fprint(w, tc.bankBody)
 			}))
 			t.Cleanup(bankServer.Close)
-			timeout := 2 * time.Second
-			if tc.status == 0 {
-				timeout = 150 * time.Millisecond
-			}
 			store := &trackedPayments{PaymentsRepository: repository.NewPaymentsRepository()}
-			gateway := newAPI(handlers.NewPaymentsHandler(store, bank.NewClient(bankServer.URL+"/payments", timeout)))
-			now := time.Now().UTC()
-			body := fmt.Sprintf(`{"card_number":"2222405343240020","expiry_month":%d,"expiry_year":%d,"currency":"GBP","amount":100,"cvv":"012"}`, int(now.Month()), now.Year())
+			gateway := newAPI(handlers.NewPaymentsHandler(store, bank.NewClient(bankServer.URL+"/payments", 2*time.Second)))
 			response := httptest.NewRecorder()
-			gateway.router.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/payments", strings.NewReader(body)))
-			require.Equal(t, http.StatusBadGateway, response.Code, response.Body.String())
-			assert.JSONEq(t, `{"message":"Could not obtain a bank decision"}`, response.Body.String())
-			assert.EqualValues(t, 1, calls.Load())
+			gateway.router.ServeHTTP(response, bankTestRequest())
+			require.Equal(t, tc.merchantStatus, response.Code, response.Body.String())
+			var fields map[string]string
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &fields))
+			assert.Len(t, fields, 2)
+			assert.Equal(t, tc.paymentStatus, fields["payment_status"])
+			assert.NotEmpty(t, fields["message"])
+			assert.NotContains(t, response.Body.String(), "bank details")
+			assert.NotContains(t, response.Body.String(), "expired at issuer")
+			assert.Equal(t, tc.attempts, calls.Load())
+			assert.Zero(t, store.saved.Load())
+			paymentID, ok := reference.Load().(string)
+			require.True(t, ok)
+			record := store.GetSubmission(paymentID)
+			require.NotNil(t, record)
+			assert.Equal(t, tc.paymentStatus, record.Payment.PaymentStatus)
+			assert.Equal(t, paymentID, record.Payment.Id)
+			assert.False(t, record.Confirmed)
+			require.Len(t, record.BankErrors, int(tc.attempts))
+			for _, bankError := range record.BankErrors {
+				assert.Equal(t, tc.bankStatus, bankError.HTTPStatus)
+				if tc.bankStatus == http.StatusBadRequest {
+					assert.Empty(t, bankError.Body)
+				} else {
+					assert.Equal(t, tc.bankBody, bankError.Body)
+				}
+			}
+			get := httptest.NewRecorder()
+			gateway.router.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/api/payments/"+paymentID, nil))
+			assert.Equal(t, http.StatusNotFound, get.Code)
+		})
+	}
+}
+
+func TestBankClientTimeoutRetries(t *testing.T) {
+	var calls atomic.Int32
+	bankServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			_, _ = io.Copy(io.Discard, r.Body)
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+			}
+			return
+		}
+		fmt.Fprint(w, `{"authorized":true}`)
+	}))
+	t.Cleanup(bankServer.Close)
+	store := repository.NewPaymentsRepository()
+	gateway := newAPI(handlers.NewPaymentsHandler(store, bank.NewClient(bankServer.URL, 150*time.Millisecond)))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	response := httptest.NewRecorder()
+	gateway.router.ServeHTTP(response, bankTestRequest().WithContext(ctx))
+	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
+	assert.EqualValues(t, 2, calls.Load())
+}
+
+func TestGatewayBankRequestSetupFailureIsRejected(t *testing.T) {
+	for _, endpoint := range []string{"http://%", "/payments"} {
+		t.Run(endpoint, func(t *testing.T) {
+			store := &trackedPayments{PaymentsRepository: repository.NewPaymentsRepository()}
+			gateway := newAPI(handlers.NewPaymentsHandler(store, bank.NewClient(endpoint, time.Second)))
+			response := httptest.NewRecorder()
+			gateway.router.ServeHTTP(response, bankTestRequest())
+
+			require.Equal(t, http.StatusInternalServerError, response.Code)
+			assert.JSONEq(t, `{"payment_status":"Rejected","message":"Could not process payment"}`, response.Body.String())
 			assert.Zero(t, store.saved.Load())
 		})
 	}
+}
+
+func bankTestRequest() *http.Request {
+	year := time.Now().UTC().Year() + 1
+	body := fmt.Sprintf(`{"card_number":"2222405343240020","expiry_month":12,"expiry_year":%d,"currency":"GBP","amount":100,"cvv":"012"}`, year)
+	return httptest.NewRequest(http.MethodPost, "/api/payments", strings.NewReader(body))
 }

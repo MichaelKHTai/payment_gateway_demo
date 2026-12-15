@@ -1,8 +1,7 @@
 package handlers
 
 import (
-	"crypto/rand"
-	"encoding/hex"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,24 +12,32 @@ import (
 	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/bank"
 	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/models"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 const maxPaymentRequestBytes = 64 << 10
 
 type paymentStore interface {
 	GetPayment(id string) *models.PostPaymentResponse
-	AddPayment(payment models.PostPaymentResponse)
+	SaveSubmission(submission models.PaymentSubmission)
+}
+
+type paymentBank interface {
+	Authorize(context.Context, bank.PaymentRequest) (bool, error)
+	LookupPayment(context.Context, string) (bank.LookupStatus, error)
 }
 
 type PaymentsHandler struct {
-	storage paymentStore
-	bank    *bank.Client
+	storage      paymentStore
+	bank         paymentBank
+	waitForRetry func(context.Context, time.Duration) error
 }
 
-func NewPaymentsHandler(storage paymentStore, bankClient *bank.Client) *PaymentsHandler {
+func NewPaymentsHandler(storage paymentStore, bankClient paymentBank) *PaymentsHandler {
 	return &PaymentsHandler{
-		storage: storage,
-		bank:    bankClient,
+		storage:      storage,
+		bank:         bankClient,
+		waitForRetry: waitForRetry,
 	}
 }
 
@@ -63,9 +70,14 @@ func (h *PaymentsHandler) GetHandler() http.HandlerFunc {
 // @Produce json
 // @Param payment body models.PostPaymentRequest true "Payment request"
 // @Success 201 {object} models.PostPaymentResponse "Authorized or declined"
-// @Failure 400 {object} models.RejectedPaymentResponse "Invalid payment request"
-// @Failure 500 {object} models.ErrorResponse "Gateway error"
-// @Failure 502 {object} models.ErrorResponse "The bank did not provide a valid decision"
+// @Failure 400 {object} models.PaymentErrorResponse "Gateway validation failure or bank error"
+// @Failure 408 {object} models.DeclinedPaymentResponse "Bank timeout"
+// @Failure 429 {object} models.DeclinedPaymentResponse "Bank rate limit"
+// @Failure 500 {object} models.PaymentErrorResponse "Gateway rejection or bank error"
+// @Failure 502 {object} models.DeclinedPaymentResponse "The bank did not provide a valid decision"
+// @Failure 503 {object} models.DeclinedPaymentResponse "Bank unavailable"
+// @Failure 504 {object} models.DeclinedPaymentResponse "Bank upstream timeout"
+// @Failure default {object} models.DeclinedPaymentResponse "Other bank error"
 // @Router /api/payments [post]
 func (h *PaymentsHandler) PostHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -73,43 +85,52 @@ func (h *PaymentsHandler) PostHandler() http.HandlerFunc {
 		body := http.MaxBytesReader(w, r.Body, maxPaymentRequestBytes)
 		decoder := json.NewDecoder(body)
 		if err := decoder.Decode(&request); err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
-			writeRejection(w, "Expected one JSON payment request")
+			writeRejection(w, http.StatusBadRequest, "Expected one JSON payment request")
 			return
 		}
 		if message := validatePayment(request, time.Now()); message != "" {
-			writeRejection(w, message)
+			writeRejection(w, http.StatusBadRequest, message)
 			return
 		}
 
-		var id [16]byte
-		if _, err := rand.Read(id[:]); err != nil {
-			writeJSON(w, http.StatusInternalServerError, models.ErrorResponse{Message: "Could not process payment"})
+		id, err := uuid.NewRandom()
+		if err != nil {
+			writeRejection(w, http.StatusInternalServerError, "Could not process payment")
 			return
 		}
+		paymentID := id.String()
 
 		bankRequest := bank.PaymentRequest{
-			CardNumber: *request.CardNumber,
-			ExpiryDate: fmt.Sprintf("%02d/%04d", *request.ExpiryMonth, *request.ExpiryYear),
-			Currency:   strings.ToUpper(*request.Currency),
-			Amount:     *request.Amount,
-			CVV:        *request.CVV,
+			ReferenceID: paymentID,
+			CardNumber:  *request.CardNumber,
+			ExpiryDate:  fmt.Sprintf("%02d/%04d", *request.ExpiryMonth, *request.ExpiryYear),
+			Currency:    strings.ToUpper(*request.Currency),
+			Amount:      *request.Amount,
+			CVV:         *request.CVV,
 		}
-		authorized, err := h.bank.Authorize(r.Context(), bankRequest)
-		if err != nil {
-			writeJSON(w, http.StatusBadGateway, models.ErrorResponse{Message: "Could not obtain a bank decision"})
+		submission := models.PaymentSubmission{Payment: models.PostPaymentResponse{Id: paymentID}}
+		h.storage.SaveSubmission(submission)
+		status, responseStatus := h.submitPayment(r.Context(), bankRequest, &submission)
+		submission.Payment.PaymentStatus = status
+		if responseStatus != http.StatusCreated {
+			h.storage.SaveSubmission(submission)
+			if r.Context().Err() != nil {
+				return
+			}
+			if status == models.StatusRejected {
+				writeRejection(w, responseStatus, "Could not process payment")
+				return
+			}
+			writeDecline(w, responseStatus, "Could not obtain a bank decision")
 			return
 		}
 
-		status := models.StatusDeclined
-		if authorized {
-			status = models.StatusAuthorized
-		}
 		paymentType := models.PaymentTypePayment
 		if bankRequest.Amount == 0 {
 			paymentType = models.PaymentTypeVerification
 		}
 		payment := models.PostPaymentResponse{
-			Id:                 hex.EncodeToString(id[:]),
+			Id:                 paymentID,
 			PaymentStatus:      status,
 			Type:               paymentType,
 			CardNumberLastFour: bankRequest.CardNumber[len(bankRequest.CardNumber)-4:],
@@ -118,7 +139,9 @@ func (h *PaymentsHandler) PostHandler() http.HandlerFunc {
 			Currency:           bankRequest.Currency,
 			Amount:             bankRequest.Amount,
 		}
-		h.storage.AddPayment(payment)
+		submission.Payment = payment
+		submission.Confirmed = true
+		h.storage.SaveSubmission(submission)
 		writeJSON(w, http.StatusCreated, payment)
 	}
 }
@@ -163,8 +186,12 @@ func isASCIIDigits(value string, minLength, maxLength int) bool {
 	return true
 }
 
-func writeRejection(w http.ResponseWriter, message string) {
-	writeJSON(w, http.StatusBadRequest, models.RejectedPaymentResponse{PaymentStatus: models.StatusRejected, Message: message})
+func writeRejection(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, models.RejectedPaymentResponse{PaymentStatus: models.StatusRejected, Message: message})
+}
+
+func writeDecline(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, models.DeclinedPaymentResponse{PaymentStatus: models.StatusDeclined, Message: message})
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

@@ -13,13 +13,34 @@ import (
 
 const maxResponseBytes = 64 << 10
 
+var ErrRequestSetup = errors.New("could not prepare the bank payment request")
+
 type PaymentRequest struct {
-	CardNumber string `json:"card_number"`
-	ExpiryDate string `json:"expiry_date"`
-	Currency   string `json:"currency"`
-	Amount     int    `json:"amount"`
-	CVV        string `json:"cvv"`
+	ReferenceID string `json:"reference_id"`
+	CardNumber  string `json:"card_number"`
+	ExpiryDate  string `json:"expiry_date"`
+	Currency    string `json:"currency"`
+	Amount      int    `json:"amount"`
+	CVV         string `json:"cvv"`
 }
+
+type ResponseError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *ResponseError) Error() string {
+	return fmt.Sprintf("unexpected bank response (HTTP %d)", e.StatusCode)
+}
+
+type LookupStatus uint8
+
+const (
+	LookupPending LookupStatus = iota
+	LookupNotFound
+	LookupAuthorized
+	LookupDeclined
+)
 
 type Client struct {
 	url  string
@@ -41,11 +62,14 @@ func NewClient(url string, timeout time.Duration) *Client {
 func (c *Client) Authorize(ctx context.Context, payment PaymentRequest) (bool, error) {
 	body, err := json.Marshal(payment)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("%w: %w", ErrRequestSetup, err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("%w: %w", ErrRequestSetup, err)
+	}
+	if req.URL.Hostname() == "" || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+		return false, ErrRequestSetup
 	}
 	req.Header.Set("Content-Type", "application/json")
 
@@ -54,11 +78,10 @@ func (c *Client) Authorize(ctx context.Context, payment PaymentRequest) (bool, e
 		return false, err
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("bank returned HTTP %d", response.StatusCode)
-	}
-
 	responseBody, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
+	if response.StatusCode != http.StatusOK {
+		return false, &ResponseError{StatusCode: response.StatusCode, Body: payment.retainErrorBody(responseBody)}
+	}
 	if err != nil {
 		return false, err
 	}
@@ -66,7 +89,12 @@ func (c *Client) Authorize(ctx context.Context, payment PaymentRequest) (bool, e
 		Authorized *bool `json:"authorized"`
 	}
 	if len(responseBody) > maxResponseBytes || json.Unmarshal(responseBody, &decision) != nil || decision.Authorized == nil {
-		return false, errors.New("invalid bank decision")
+		return false, &ResponseError{StatusCode: response.StatusCode, Body: payment.retainErrorBody(responseBody)}
 	}
 	return *decision.Authorized, nil
+}
+
+// LookupPayment stands in for a provider lookup by the gateway's reference ID.
+func (c *Client) LookupPayment(_ context.Context, _ string) (LookupStatus, error) {
+	return LookupNotFound, nil
 }

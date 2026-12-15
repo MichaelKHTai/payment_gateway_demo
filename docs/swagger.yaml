@@ -5,12 +5,37 @@ definitions:
       message:
         type: string
     type: object
+  models.DeclinedPaymentResponse:
+    properties:
+      message:
+        type: string
+      payment_status:
+        enum:
+        - Declined
+        type: string
+    required:
+    - message
+    - payment_status
+    type: object
   models.ErrorResponse:
     properties:
       message:
         type: string
     required:
     - message
+    type: object
+  models.PaymentErrorResponse:
+    properties:
+      message:
+        type: string
+      payment_status:
+        enum:
+        - Rejected
+        - Declined
+        type: string
+    required:
+    - message
+    - payment_status
     type: object
   models.PaymentType:
     enum:
@@ -94,18 +119,6 @@ definitions:
     - payment_status
     - type
     type: object
-  models.RejectedPaymentResponse:
-    properties:
-      message:
-        type: string
-      payment_status:
-        enum:
-        - Rejected
-        type: string
-    required:
-    - message
-    - payment_status
-    type: object
 host: localhost:8090
 info:
   contact: {}
@@ -133,17 +146,37 @@ paths:
           schema:
             $ref: '#/definitions/models.PostPaymentResponse'
         "400":
-          description: Invalid payment request
+          description: Gateway validation failure or bank error
           schema:
-            $ref: '#/definitions/models.RejectedPaymentResponse'
+            $ref: '#/definitions/models.PaymentErrorResponse'
+        "408":
+          description: Bank timeout
+          schema:
+            $ref: '#/definitions/models.DeclinedPaymentResponse'
+        "429":
+          description: Bank rate limit
+          schema:
+            $ref: '#/definitions/models.DeclinedPaymentResponse'
         "500":
-          description: Gateway error
+          description: Gateway rejection or bank error
           schema:
-            $ref: '#/definitions/models.ErrorResponse'
+            $ref: '#/definitions/models.PaymentErrorResponse'
         "502":
           description: The bank did not provide a valid decision
           schema:
-            $ref: '#/definitions/models.ErrorResponse'
+            $ref: '#/definitions/models.DeclinedPaymentResponse'
+        "503":
+          description: Bank unavailable
+          schema:
+            $ref: '#/definitions/models.DeclinedPaymentResponse'
+        "504":
+          description: Bank upstream timeout
+          schema:
+            $ref: '#/definitions/models.DeclinedPaymentResponse'
+        default:
+          description: Other bank error
+          schema:
+            $ref: '#/definitions/models.DeclinedPaymentResponse'
       summary: Process a payment or zero-amount verification
       tags:
       - payments
