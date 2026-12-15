@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/bank"
+	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/bank/imposter"
 	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/handlers"
 	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/repository"
 	"github.com/go-chi/chi/v5"
@@ -19,9 +20,20 @@ type Api struct {
 	router *chi.Mux
 }
 
-func New() *Api {
-	bankClient := bank.NewClient("http://localhost:8080/payments", 5*time.Second)
-	return newAPI(handlers.NewPaymentsHandler(repository.NewPaymentsRepository(), bankClient))
+func New(providerConfigPath string) (*Api, error) {
+	providers, err := loadProviders(providerConfigPath, map[string]providerFactory{
+		imposter.ID: func(config providerConfig) (bank.Provider, error) {
+			return imposter.NewClient(config.Endpoint, 5*time.Second), nil
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return newAPI(handlers.NewPaymentsHandler(repository.NewPaymentsRepository(), providers, selectProvider)), nil
+}
+
+func selectProvider(_ string) string {
+	return imposter.ID
 }
 
 func newAPI(payments *handlers.PaymentsHandler) *Api {

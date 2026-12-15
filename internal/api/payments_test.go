@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/bank"
+	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/bank/imposter"
 	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/handlers"
 	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/models"
 	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/repository"
@@ -22,6 +23,15 @@ import (
 )
 
 const uuidV4Pattern = `^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`
+
+type imposterPaymentRequest struct {
+	ReferenceID string `json:"reference_id"`
+	CardNumber  string `json:"card_number"`
+	ExpiryDate  string `json:"expiry_date"`
+	Currency    string `json:"currency"`
+	Amount      int    `json:"amount"`
+	CVV         string `json:"cvv"`
+}
 
 type trackedPayments struct {
 	*repository.PaymentsRepository
@@ -47,7 +57,7 @@ func TestPaymentProcessingAndRetrieval(t *testing.T) {
 		assert.Equal(t, http.MethodPost, r.Method)
 		assert.Equal(t, "/payments", r.URL.Path)
 		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
-		var request bank.PaymentRequest
+		var request imposterPaymentRequest
 		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&request)) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -57,6 +67,7 @@ func TestPaymentProcessingAndRetrieval(t *testing.T) {
 		assert.False(t, seen, "each new submission uses a distinct payment ID")
 		if submission := store.GetSubmission(request.ReferenceID); assert.NotNil(t, submission, "record must exist before the bank call") {
 			assert.Equal(t, request.ReferenceID, submission.Payment.Id)
+			assert.Equal(t, imposter.ID, submission.ProviderID)
 			assert.False(t, submission.Confirmed)
 		}
 		assert.Equal(t, fmt.Sprintf("10/%d", expiryYear), request.ExpiryDate)
@@ -80,7 +91,7 @@ func TestPaymentProcessingAndRetrieval(t *testing.T) {
 		}
 	}))
 	t.Cleanup(bankServer.Close)
-	gateway := newAPI(handlers.NewPaymentsHandler(store, bank.NewClient(bankServer.URL+"/payments", 2*time.Second)))
+	gateway := newImposterTestAPI(t, store, bankServer.URL+"/payments", 2*time.Second)
 
 	t.Run("round trips", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -140,7 +151,7 @@ func TestInvalidPaymentsAreRejectedBeforeBankOrStorage(t *testing.T) {
 	}))
 	t.Cleanup(bankServer.Close)
 	store := &trackedPayments{PaymentsRepository: repository.NewPaymentsRepository()}
-	gateway := newAPI(handlers.NewPaymentsHandler(store, bank.NewClient(bankServer.URL+"/payments", 2*time.Second)))
+	gateway := newImposterTestAPI(t, store, bankServer.URL+"/payments", 2*time.Second)
 	now := time.Now().UTC()
 	previousMonth := now.AddDate(0, 0, -now.Day())
 	valid := map[string]any{
@@ -182,6 +193,8 @@ func TestInvalidPaymentsAreRejectedBeforeBankOrStorage(t *testing.T) {
 		{"numeric CVV", "cvv", 123},
 		{"non-digit CVV", "cvv", "A12"},
 		{"unsupported currency", "currency", "CAD"},
+		{"non-ASCII currency", "currency", "éA"},
+		{"currency with digit", "currency", "GB1"},
 		{"null amount", "amount", nil},
 		{"negative amount", "amount", -1},
 		{"fractional amount", "amount", 1.5},
@@ -232,7 +245,7 @@ func TestBankFailureDoesNotCreatePayment(t *testing.T) {
 			var calls atomic.Int32
 			var reference atomic.Value
 			bankServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var payment bank.PaymentRequest
+				var payment imposterPaymentRequest
 				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&payment)) {
 					return
 				}
@@ -247,7 +260,7 @@ func TestBankFailureDoesNotCreatePayment(t *testing.T) {
 			}))
 			t.Cleanup(bankServer.Close)
 			store := &trackedPayments{PaymentsRepository: repository.NewPaymentsRepository()}
-			gateway := newAPI(handlers.NewPaymentsHandler(store, bank.NewClient(bankServer.URL+"/payments", 2*time.Second)))
+			gateway := newImposterTestAPI(t, store, bankServer.URL+"/payments", 2*time.Second)
 			response := httptest.NewRecorder()
 			gateway.router.ServeHTTP(response, bankTestRequest())
 			require.Equal(t, tc.merchantStatus, response.Code, response.Body.String())
@@ -297,8 +310,8 @@ func TestBankClientTimeoutRetries(t *testing.T) {
 		fmt.Fprint(w, `{"authorized":true}`)
 	}))
 	t.Cleanup(bankServer.Close)
-	store := repository.NewPaymentsRepository()
-	gateway := newAPI(handlers.NewPaymentsHandler(store, bank.NewClient(bankServer.URL, 150*time.Millisecond)))
+	store := &trackedPayments{PaymentsRepository: repository.NewPaymentsRepository()}
+	gateway := newImposterTestAPI(t, store, bankServer.URL, 150*time.Millisecond)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	response := httptest.NewRecorder()
@@ -311,7 +324,7 @@ func TestGatewayBankRequestSetupFailureIsRejected(t *testing.T) {
 	for _, endpoint := range []string{"http://%", "/payments"} {
 		t.Run(endpoint, func(t *testing.T) {
 			store := &trackedPayments{PaymentsRepository: repository.NewPaymentsRepository()}
-			gateway := newAPI(handlers.NewPaymentsHandler(store, bank.NewClient(endpoint, time.Second)))
+			gateway := newImposterTestAPI(t, store, endpoint, time.Second)
 			response := httptest.NewRecorder()
 			gateway.router.ServeHTTP(response, bankTestRequest())
 
@@ -326,4 +339,11 @@ func bankTestRequest() *http.Request {
 	year := time.Now().UTC().Year() + 1
 	body := fmt.Sprintf(`{"card_number":"2222405343240020","expiry_month":12,"expiry_year":%d,"currency":"GBP","amount":100,"cvv":"012"}`, year)
 	return httptest.NewRequest(http.MethodPost, "/api/payments", strings.NewReader(body))
+}
+
+func newImposterTestAPI(t *testing.T, store *trackedPayments, url string, timeout time.Duration) *Api {
+	t.Helper()
+	var providers bank.Registry
+	require.NoError(t, providers.Register(imposter.ID, imposter.NewClient(url, timeout)))
+	return newAPI(handlers.NewPaymentsHandler(store, providers, selectProvider))
 }

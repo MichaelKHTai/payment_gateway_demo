@@ -91,10 +91,9 @@ definitions:
         minLength: 4
         type: string
       currency:
-        enum:
-        - GBP
-        - USD
-        - EUR
+        example: GBP
+        maxLength: 3
+        minLength: 3
         type: string
       expiry_month:
         type: integer
@@ -130,7 +129,8 @@ paths:
       consumes:
       - application/json
       description: Expiry months are inclusive in UTC. Currency is normalized to uppercase
-        and must be GBP, USD, or EUR. An amount of zero requests verification.
+        and must be supported by the provider selected by the gateway. Imposter Bank
+        supports GBP, USD, and EUR. An amount of zero requests verification.
       parameters:
       - description: Payment request
         in: body

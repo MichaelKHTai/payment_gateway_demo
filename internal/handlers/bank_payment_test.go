@@ -8,10 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/bank"
+	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/bank/imposter"
 	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/models"
 	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/repository"
 	"github.com/stretchr/testify/assert"
@@ -19,11 +21,12 @@ import (
 )
 
 type testPaymentBank struct {
-	authorize func(context.Context, bank.PaymentRequest) (bool, error)
+	bank.Provider
+	authorize func(context.Context, bank.PaymentRequest) (bool, *bank.AuthorizationFailure)
 	lookup    func(context.Context, string) (bank.LookupStatus, error)
 }
 
-func (b testPaymentBank) Authorize(ctx context.Context, payment bank.PaymentRequest) (bool, error) {
+func (b testPaymentBank) Authorize(ctx context.Context, payment bank.PaymentRequest) (bool, *bank.AuthorizationFailure) {
 	return b.authorize(ctx, payment)
 }
 
@@ -54,12 +57,24 @@ func TestBankRetryAndLookup(t *testing.T) {
 		{"other transport error", []int{-1}, bank.LookupNotFound, nil, "POST", 502, models.StatusDeclined},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var posts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				index := int(posts.Add(1) - 1)
+				if !assert.Less(t, index, len(tc.posts)) {
+					return
+				}
+				w.WriteHeader(tc.posts[index])
+				_, _ = fmt.Fprint(w, `{"authorized":true}`)
+			}))
+			t.Cleanup(server.Close)
+			client := imposter.NewClient(server.URL, time.Second)
 			var events []string
 			var sent bank.PaymentRequest
 			attempt := 0
 			store := repository.NewPaymentsRepository()
 			provider := testPaymentBank{
-				authorize: func(_ context.Context, payment bank.PaymentRequest) (bool, error) {
+				Provider: client,
+				authorize: func(ctx context.Context, payment bank.PaymentRequest) (bool, *bank.AuthorizationFailure) {
 					events = append(events, "POST")
 					if attempt == 0 {
 						sent = payment
@@ -69,14 +84,12 @@ func TestBankRetryAndLookup(t *testing.T) {
 					status := tc.posts[attempt]
 					attempt++
 					switch status {
-					case http.StatusOK:
-						return true, nil
 					case 0:
-						return false, context.DeadlineExceeded
+						return false, &bank.AuthorizationFailure{Error: models.GatewayError{Code: models.ProviderTimeout}, Action: bank.Retry}
 					case -1:
-						return false, errors.New("connection failed")
+						return false, &bank.AuthorizationFailure{Error: models.GatewayError{Code: models.ProviderBadGateway}}
 					default:
-						return false, &bank.ResponseError{StatusCode: status}
+						return client.Authorize(ctx, payment)
 					}
 				},
 				lookup: func(_ context.Context, referenceID string) (bank.LookupStatus, error) {
@@ -88,7 +101,7 @@ func TestBankRetryAndLookup(t *testing.T) {
 					return bank.LookupNotFound, nil
 				},
 			}
-			handler := NewPaymentsHandler(store, provider)
+			handler := newRetryTestHandler(t, store, provider)
 			handler.waitForRetry = func(_ context.Context, delay time.Duration) error {
 				events = append(events, delay.String())
 				return nil
@@ -102,6 +115,7 @@ func TestBankRetryAndLookup(t *testing.T) {
 			assert.Equal(t, tc.paymentStatus, payment.PaymentStatus)
 			stored := store.GetSubmission(sent.ReferenceID)
 			require.NotNil(t, stored)
+			assert.Equal(t, imposter.ID, stored.ProviderID)
 			assert.Equal(t, tc.paymentStatus, stored.Payment.PaymentStatus)
 			assert.Equal(t, sent.ReferenceID, stored.Payment.Id)
 			if tc.responseCode == http.StatusCreated {
@@ -125,14 +139,19 @@ func TestCancellationInterruptsPaymentRetryWait(t *testing.T) {
 	var calls int
 	var referenceID string
 	provider := testPaymentBank{
-		authorize: func(_ context.Context, request bank.PaymentRequest) (bool, error) {
+		Provider: imposter.NewClient("", time.Second),
+		authorize: func(_ context.Context, request bank.PaymentRequest) (bool, *bank.AuthorizationFailure) {
 			calls++
 			referenceID = request.ReferenceID
-			return false, &bank.ResponseError{StatusCode: http.StatusTooManyRequests, Body: "slow down"}
+			return false, &bank.AuthorizationFailure{
+				Error:      models.GatewayError{Code: models.ProviderRateLimited},
+				Action:     bank.Retry,
+				Diagnostic: models.BankError{HTTPStatus: http.StatusTooManyRequests, Body: "slow down"},
+			}
 		},
 	}
 	store := repository.NewPaymentsRepository()
-	handler := NewPaymentsHandler(store, provider)
+	handler := newRetryTestHandler(t, store, provider)
 	handler.waitForRetry = func(ctx context.Context, delay time.Duration) error {
 		close(waiting)
 		return waitForRetry(ctx, delay)
@@ -156,6 +175,13 @@ func TestCancellationInterruptsPaymentRetryWait(t *testing.T) {
 	submission := store.GetSubmission(referenceID)
 	require.NotNil(t, submission)
 	assert.Equal(t, []models.BankError{{HTTPStatus: http.StatusTooManyRequests, Body: "slow down"}}, submission.BankErrors)
+}
+
+func newRetryTestHandler(t *testing.T, store paymentStore, provider bank.Provider) *PaymentsHandler {
+	t.Helper()
+	var registry bank.Registry
+	require.NoError(t, registry.Register(imposter.ID, provider))
+	return NewPaymentsHandler(store, registry, func(string) string { return imposter.ID })
 }
 
 func newRetryTestRequest(ctx context.Context) *http.Request {

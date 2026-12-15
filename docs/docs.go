@@ -17,7 +17,7 @@ const docTemplate = `{
     "paths": {
         "/api/payments": {
             "post": {
-                "description": "Expiry months are inclusive in UTC. Currency is normalized to uppercase and must be GBP, USD, or EUR. An amount of zero requests verification.",
+                "description": "Expiry months are inclusive in UTC. Currency is normalized to uppercase and must be supported by the provider selected by the gateway. Imposter Bank supports GBP, USD, and EUR. An amount of zero requests verification.",
                 "consumes": [
                     "application/json"
                 ],
@@ -284,11 +284,9 @@ const docTemplate = `{
                 },
                 "currency": {
                     "type": "string",
-                    "enum": [
-                        "GBP",
-                        "USD",
-                        "EUR"
-                    ]
+                    "maxLength": 3,
+                    "minLength": 3,
+                    "example": "GBP"
                 },
                 "expiry_month": {
                     "type": "integer"

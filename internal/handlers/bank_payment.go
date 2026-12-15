@@ -2,72 +2,50 @@ package handlers
 
 import (
 	"context"
-	"errors"
-	"net"
-	"net/http"
 	"time"
 
 	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/bank"
 	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/models"
 )
 
-var retryDelays = [...]time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second}
-
-func (h *PaymentsHandler) submitPayment(ctx context.Context, payment bank.PaymentRequest, submission *models.PaymentSubmission) (paymentStatus string, httpStatus int) {
-	for attempt := 0; ctx.Err() == nil; attempt++ {
-		authorized, err := h.bank.Authorize(ctx, payment)
-		if err == nil {
-			return bankDecision(authorized), http.StatusCreated
+func (h *PaymentsHandler) submitPayment(ctx context.Context, provider bank.Provider, payment bank.PaymentRequest, submission *models.PaymentSubmission) (bool, *models.GatewayError) {
+	maxAttempts := provider.MaxAttempts()
+	for attempt := 0; attempt < maxAttempts && ctx.Err() == nil; attempt++ {
+		authorized, failure := provider.Authorize(ctx, payment)
+		if failure == nil {
+			return authorized, nil
 		}
-		if errors.Is(err, bank.ErrRequestSetup) {
-			return models.StatusRejected, http.StatusInternalServerError
-		}
-
-		bankStatus := 0
-		var responseError *bank.ResponseError
-		var networkError net.Error
-		switch {
-		case errors.As(err, &responseError):
-			bankStatus = responseError.StatusCode
-			submission.BankErrors = append(submission.BankErrors, models.BankError{HTTPStatus: bankStatus, Body: responseError.Body})
-		case errors.As(err, &networkError) && networkError.Timeout():
-			bankStatus = http.StatusRequestTimeout
+		if failure.Diagnostic.HTTPStatus != 0 || failure.Diagnostic.Body != "" {
+			submission.BankErrors = append(submission.BankErrors, failure.Diagnostic)
 		}
 		if ctx.Err() != nil {
-			break
+			return false, &failure.Error
 		}
 
-		switch bankStatus {
-		case http.StatusRequestTimeout, http.StatusTooManyRequests:
-			if attempt == len(retryDelays) {
-				return models.StatusDeclined, bankStatus
+		retryNumber := attempt + 1
+		hasAttemptsLeft := retryNumber < maxAttempts
+		switch failure.Action {
+		case bank.Retry:
+			if hasAttemptsLeft && h.waitForRetry(ctx, provider.RetryDelay(retryNumber, *failure)) == nil {
+				continue
 			}
-			if h.waitForRetry(ctx, retryDelays[attempt]) != nil {
-				return models.StatusDeclined, bankStatus
-			}
-		case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-			lookup, err := h.bank.LookupPayment(ctx, payment.ReferenceID)
+		case bank.Lookup:
+			lookup, err := provider.LookupPayment(ctx, payment.ReferenceID)
 			if err != nil {
-				return models.StatusDeclined, bankStatus
+				return false, &failure.Error
 			}
 			switch lookup {
 			case bank.LookupAuthorized, bank.LookupDeclined:
-				return bankDecision(lookup == bank.LookupAuthorized), http.StatusCreated
+				return lookup == bank.LookupAuthorized, nil
 			case bank.LookupNotFound:
-				if attempt == len(retryDelays) {
-					return models.StatusDeclined, bankStatus
+				if hasAttemptsLeft {
+					continue
 				}
-			default:
-				return models.StatusDeclined, bankStatus
 			}
-		default:
-			if bankStatus >= 400 && bankStatus < 600 {
-				return models.StatusDeclined, bankStatus
-			}
-			return models.StatusDeclined, http.StatusBadGateway
 		}
+		return false, &failure.Error
 	}
-	return models.StatusDeclined, http.StatusBadGateway
+	return false, &models.GatewayError{Code: models.ProviderBadGateway}
 }
 
 func bankDecision(authorized bool) string {

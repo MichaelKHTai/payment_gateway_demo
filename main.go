@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -25,17 +26,27 @@ var (
 
 // @securityDefinitions.basic	BasicAuth
 func main() {
+	providerConfigPath := flag.String("provider-config", "testdata/providers.json", "path to the provider configuration JSON file")
+	flag.Parse()
+
 	fmt.Printf("version %s, commit %s, built at %s\n", version, commit, date)
 	docs.SwaggerInfo.Version = version
 
-	err := run()
+	err := run(*providerConfigPath)
 	if err != nil {
-		fmt.Printf("fatal API error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "fatal API error: %v\n", err)
+		os.Exit(1)
 	}
 }
 
-func run() error {
+func run(providerConfigPath string) error {
+	gateway, err := api.New(providerConfigPath)
+	if err != nil {
+		return err
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	go func() {
 		// graceful shutdown
@@ -54,10 +65,5 @@ func run() error {
 		}
 	}()
 
-	api := api.New()
-	if err := api.Run(ctx, ":8090"); err != nil {
-		return err
-	}
-
-	return nil
+	return gateway.Run(ctx, ":8090")
 }

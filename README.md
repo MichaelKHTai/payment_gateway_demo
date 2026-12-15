@@ -14,5 +14,11 @@ docker-compose.yml - configures the bank simulator
 
 Feel free to change the structure of the solution, use a different test library etc.
 
+### Running the gateway
+
+Run `go run .` from the repository root to load the local Imposter Bank configuration. Start the simulator with `make bank-simulator`. The gateway listens on port `8090`. [Local provider configuration](testdata/providers.json)
+
+Pass `-provider-config /path/to/providers.json` to load another file, including a Secret mounted by Kubernetes. The gateway reads the provider endpoints and credentials at startup. [Provider configuration](docs/implementations/step03-provider-modularization.md#provider-configuration)
+
 ### Swagger
 This template uses Swaggo to autodocument the API and create a Swagger spec. The Swagger UI is available at http://localhost:8090/swagger/index.html.

@@ -1,4 +1,4 @@
-package bank
+package imposter
 
 import (
 	"context"
@@ -9,12 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/bank"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestRetainBankErrorBody(t *testing.T) {
-	payment := PaymentRequest{CardNumber: "2222405343240020", CVV: "012"}
+	payment := paymentRequest{CardNumber: "2222405343240020", CVV: "012"}
 	for _, tc := range []struct{ name, body, want string }{
 		{"unchanged diagnostic", `{"error_message":"issuer unavailable"}`, `{"error_message":"issuer unavailable"}`},
 		{"unrelated number", `{"error_message":"issuer error 1200"}`, `{"error_message":"issuer error 1200"}`},
@@ -43,9 +44,8 @@ func TestAuthorizeKeepsOnlyStatusWhenErrorBodyIsIncomplete(t *testing.T) {
 	t.Cleanup(bankServer.Close)
 
 	client := NewClient(bankServer.URL, time.Second)
-	_, err := client.Authorize(context.Background(), PaymentRequest{CardNumber: "2222405343240020", CVV: "012"})
-	var responseError *ResponseError
-	require.ErrorAs(t, err, &responseError)
-	assert.Equal(t, http.StatusBadRequest, responseError.StatusCode)
-	assert.Empty(t, responseError.Body)
+	_, failure := client.Authorize(context.Background(), bank.PaymentRequest{CardNumber: "2222405343240020", CVV: "012"})
+	require.NotNil(t, failure)
+	assert.Equal(t, http.StatusBadRequest, failure.Diagnostic.HTTPStatus)
+	assert.Empty(t, failure.Diagnostic.Body)
 }

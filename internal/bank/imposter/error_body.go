@@ -1,4 +1,4 @@
-package bank
+package imposter
 
 import (
 	"encoding/json"
@@ -13,7 +13,7 @@ var (
 	bankJSONString = regexp.MustCompile(`("(?:[^"\\]|\\.)*")(\s*:)?`)
 )
 
-func (p PaymentRequest) retainErrorBody(body []byte) string {
+func (p paymentRequest) retainErrorBody(body []byte) string {
 	if len(body) > maxResponseBytes {
 		return ""
 	}
@@ -33,7 +33,7 @@ func (p PaymentRequest) retainErrorBody(body []byte) string {
 	return text
 }
 
-func (p PaymentRequest) containsSubmittedCardData(text string) bool {
+func (p paymentRequest) containsSubmittedCardData(text string) bool {
 	compact := strings.Map(func(r rune) rune {
 		if unicode.IsSpace(r) || unicode.Is(unicode.Pd, r) {
 			return -1

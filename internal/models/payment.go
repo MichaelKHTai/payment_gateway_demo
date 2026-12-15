@@ -29,7 +29,7 @@ type PostPaymentResponse struct {
 	CardNumberLastFour string      `json:"card_number_last_four" binding:"required" minLength:"4" maxLength:"4" example:"0123"`
 	ExpiryMonth        int         `json:"expiry_month" binding:"required"`
 	ExpiryYear         int         `json:"expiry_year" binding:"required"`
-	Currency           string      `json:"currency" binding:"required" enums:"GBP,USD,EUR"`
+	Currency           string      `json:"currency" binding:"required" minLength:"3" maxLength:"3" example:"GBP"`
 	Amount             int         `json:"amount" binding:"required" minimum:"0"`
 }
 
@@ -50,6 +50,7 @@ type PaymentErrorResponse struct {
 
 type PaymentSubmission struct {
 	Payment    PostPaymentResponse
+	ProviderID string `json:"-"`
 	Confirmed  bool
 	BankErrors []BankError `json:"-"`
 }
