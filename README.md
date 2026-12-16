@@ -20,5 +20,11 @@ Run `go run .` from the repository root to load the local Imposter Bank configur
 
 Pass `-provider-config /path/to/providers.json` to load another file, including a Secret mounted by Kubernetes. The gateway reads the provider endpoints and credentials at startup. [Provider configuration](docs/implementations/step03-provider-modularization.md#provider-configuration)
 
+### Retrying payment requests
+
+Send `merchant_id` and `request_key` in the `POST /api/payments` body. Use a new key for each intended payment and reuse the same key on retries. The gateway returns `409 Conflict` and the original payment `id` if it has already accepted that pair. Use `GET /api/payments/{id}` to retrieve the confirmed bank decision. A pending or unresolved decision returns `404`.
+
+The challenge stores request keys in memory for the life of the process. In production, use a separate `payment_requests` table in the shared database. Set `(merchant_id, request_key)` as the composite primary key with case-sensitive comparison and `payment_id` as a foreign key to the existing payment record. Verify the submitted merchant ID against the authenticated merchant. Insert the initial payment record and claim the unique request key in one transaction, then commit before contacting the bank. On a key conflict, roll back the proposed payment row and read the original payment ID. Keep the mapping if the bank outcome is unknown so a merchant retry cannot start another authorization.
+
 ### Swagger
 This template uses Swaggo to autodocument the API and create a Swagger spec. The Swagger UI is available at http://localhost:8090/swagger/index.html.

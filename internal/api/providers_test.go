@@ -88,10 +88,11 @@ func TestProviderRouting(t *testing.T) {
 		}
 	}
 	counters := newPaymentCounters()
-	gateway := newAPI(handlers.NewPaymentsHandler(store, providers, selector, counters, nil), counters, nil)
+	gateway := newAPI(handlers.NewPaymentsHandler(store, repository.NewRequestsRepository(), providers, selector, counters, nil), counters, nil)
 	post := func(cardSuffix, currency string, amount int) *httptest.ResponseRecorder {
 		expiryYear := time.Now().UTC().Year() + 1
-		body := fmt.Sprintf(`{"card_number":"222240534324002%s","expiry_month":10,"expiry_year":%d,"currency":%q,"amount":%d,"cvv":"012"}`, cardSuffix, expiryYear, currency, amount)
+		requestKey := fmt.Sprintf("payment-%s-%d", cardSuffix, amount)
+		body := fmt.Sprintf(`{"merchant_id":"merchant","request_key":%q,"card_number":"222240534324002%s","expiry_month":10,"expiry_year":%d,"currency":%q,"amount":%d,"cvv":"012"}`, requestKey, cardSuffix, expiryYear, currency, amount)
 		response := httptest.NewRecorder()
 		gateway.router.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/payments", strings.NewReader(body)))
 		return response

@@ -32,7 +32,7 @@ func New(providerConfigPath string, logger *slog.Logger) (*Api, error) {
 		return nil, err
 	}
 	counters := newPaymentCounters()
-	payments := handlers.NewPaymentsHandler(repository.NewPaymentsRepository(), providers, selectProvider, counters, logger)
+	payments := handlers.NewPaymentsHandler(repository.NewPaymentsRepository(), repository.NewRequestsRepository(), providers, selectProvider, counters, logger)
 	return newAPI(payments, counters, logger), nil
 }
 

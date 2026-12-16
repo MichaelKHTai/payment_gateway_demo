@@ -1,6 +1,8 @@
 package models
 
 type PostPaymentRequest struct {
+	MerchantID  string  `json:"merchant_id" binding:"required" minLength:"1" example:"merchant-123"`
+	RequestKey  string  `json:"request_key" binding:"required" minLength:"1" example:"order-123-payment-1"`
 	CardNumber  *string `json:"card_number" binding:"required" minLength:"14" maxLength:"19" example:"2222405343248877"`
 	ExpiryMonth *int    `json:"expiry_month" binding:"required" minimum:"1" maximum:"12"`
 	ExpiryYear  *int    `json:"expiry_year" binding:"required"`
@@ -36,6 +38,11 @@ type PostPaymentResponse struct {
 type RejectedPaymentResponse struct {
 	PaymentStatus string `json:"payment_status" binding:"required" enums:"Rejected"`
 	Message       string `json:"message" binding:"required"`
+}
+
+type DuplicatePaymentResponse struct {
+	ID      string `json:"id" binding:"required"`
+	Message string `json:"message" binding:"required" example:"Duplicate payment request"`
 }
 
 type PaymentSubmission struct {

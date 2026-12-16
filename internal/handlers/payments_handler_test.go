@@ -26,7 +26,7 @@ func TestGetPaymentHandler(t *testing.T) {
 	ps := repository.NewPaymentsRepository()
 	ps.AddPayment(payment)
 
-	payments := NewPaymentsHandler(ps, bank.Registry{}, nil, nil, nil)
+	payments := NewPaymentsHandler(ps, repository.NewRequestsRepository(), bank.Registry{}, nil, nil, nil)
 
 	r := chi.NewRouter()
 	r.Get("/api/payments/{id}", payments.GetHandler())

@@ -219,17 +219,23 @@ func TestCancellationInterruptsPaymentRetryWait(t *testing.T) {
 	submission := store.GetSubmission(referenceID)
 	require.NotNil(t, submission)
 	assert.Equal(t, []models.BankError{{HTTPStatus: http.StatusTooManyRequests, Body: "slow down"}}, submission.BankErrors)
+
+	retry := httptest.NewRecorder()
+	handler.PostHandler().ServeHTTP(retry, newRetryTestRequest(context.Background()))
+	require.Equal(t, http.StatusConflict, retry.Code)
+	assert.JSONEq(t, fmt.Sprintf(`{"message":"Duplicate payment request","id":%q}`, referenceID), retry.Body.String())
+	assert.Equal(t, 1, calls)
 }
 
 func newRetryTestHandler(t *testing.T, store paymentStore, provider bank.Provider) *PaymentsHandler {
 	t.Helper()
 	var registry bank.Registry
 	require.NoError(t, registry.Register(imposter.ID, provider))
-	return NewPaymentsHandler(store, registry, func(string) string { return imposter.ID }, nil, nil)
+	return NewPaymentsHandler(store, repository.NewRequestsRepository(), registry, func(string) string { return imposter.ID }, nil, nil)
 }
 
 func newRetryTestRequest(ctx context.Context) *http.Request {
 	year := time.Now().UTC().Year() + 1
-	body := fmt.Sprintf(`{"card_number":"2222405343240020","expiry_month":12,"expiry_year":%d,"currency":"GBP","amount":100,"cvv":"012"}`, year)
+	body := fmt.Sprintf(`{"merchant_id":"merchant","request_key":"test-retry","card_number":"2222405343240020","expiry_month":12,"expiry_year":%d,"currency":"GBP","amount":100,"cvv":"012"}`, year)
 	return httptest.NewRequest(http.MethodPost, "/api/payments", strings.NewReader(body)).WithContext(ctx)
 }

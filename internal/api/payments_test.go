@@ -106,7 +106,7 @@ func TestPaymentProcessingAndRetrieval(t *testing.T) {
 			tc := tc
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				request := fmt.Sprintf(`{"card_number":%q,"expiry_month":10,"expiry_year":%d,"currency":%q,"amount":%d,"cvv":"012"}`, tc.card, expiryYear, tc.currency, tc.amount)
+				request := fmt.Sprintf(`{"merchant_id":"merchant","request_key":%q,"card_number":%q,"expiry_month":10,"expiry_year":%d,"currency":%q,"amount":%d,"cvv":"012"}`, tc.name, tc.card, expiryYear, tc.currency, tc.amount)
 				post := httptest.NewRecorder()
 				gateway.router.ServeHTTP(post, httptest.NewRequest(http.MethodPost, "/api/payments", strings.NewReader(request)))
 				require.Equal(t, http.StatusCreated, post.Code, post.Body.String())
@@ -155,6 +155,7 @@ func TestInvalidPaymentsAreRejectedBeforeBankOrStorage(t *testing.T) {
 	now := time.Now().UTC()
 	previousMonth := now.AddDate(0, 0, -now.Day())
 	valid := map[string]any{
+		"merchant_id": "merchant", "request_key": "corrected-payment",
 		"card_number": "2222405343240021", "expiry_month": int(previousMonth.Month()),
 		"expiry_year": previousMonth.Year() + 1, "currency": "GBP", "amount": 100, "cvv": "012",
 	}
@@ -186,6 +187,10 @@ func TestInvalidPaymentsAreRejectedBeforeBankOrStorage(t *testing.T) {
 		name, field string
 		value       any
 	}{
+		{"blank merchant ID", "merchant_id", " \t"},
+		{"blank request key", "request_key", ""},
+		{"null merchant ID", "merchant_id", nil},
+		{"numeric request key", "request_key", 123},
 		{"past expiry", "expiry_year", previousMonth.Year()},
 		{"invalid month", "expiry_month", 13},
 		{"numeric card number", "card_number", 2222405343240021},
@@ -219,6 +224,11 @@ func TestInvalidPaymentsAreRejectedBeforeBankOrStorage(t *testing.T) {
 	assert.Zero(t, calls.Load())
 	assert.Zero(t, store.started.Load())
 	assert.Zero(t, store.saved.Load())
+
+	corrected := httptest.NewRecorder()
+	gateway.router.ServeHTTP(corrected, bankTestRequest("merchant", "corrected-payment"))
+	require.Equal(t, http.StatusCreated, corrected.Code, corrected.Body.String())
+	assert.EqualValues(t, 1, calls.Load())
 }
 
 func TestBankFailureDoesNotCreatePayment(t *testing.T) {
@@ -265,7 +275,7 @@ func TestBankFailureDoesNotCreatePayment(t *testing.T) {
 			store := &trackedPayments{PaymentsRepository: repository.NewPaymentsRepository()}
 			gateway := newImposterTestAPI(t, store, bankServer.URL+"/payments", 2*time.Second)
 			response := httptest.NewRecorder()
-			gateway.router.ServeHTTP(response, bankTestRequest())
+			gateway.router.ServeHTTP(response, bankTestRequest("merchant", "unresolved-payment"))
 			require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
 			var fields map[string]string
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &fields))
@@ -291,6 +301,11 @@ func TestBankFailureDoesNotCreatePayment(t *testing.T) {
 			get := httptest.NewRecorder()
 			gateway.router.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/api/payments/"+paymentID, nil))
 			assert.Equal(t, http.StatusNotFound, get.Code)
+			retry := httptest.NewRecorder()
+			gateway.router.ServeHTTP(retry, bankTestRequest("merchant", "unresolved-payment"))
+			require.Equal(t, http.StatusConflict, retry.Code)
+			assert.JSONEq(t, fmt.Sprintf(`{"message":"Duplicate payment request","id":%q}`, paymentID), retry.Body.String())
+			assert.Equal(t, tc.attempts, calls.Load())
 		})
 	}
 }
@@ -314,7 +329,7 @@ func TestBankClientTimeoutRetries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	response := httptest.NewRecorder()
-	gateway.router.ServeHTTP(response, bankTestRequest().WithContext(ctx))
+	gateway.router.ServeHTTP(response, bankTestRequest("merchant", "timeout-payment").WithContext(ctx))
 	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
 	assert.EqualValues(t, 2, calls.Load())
 }
@@ -325,7 +340,7 @@ func TestGatewayBankRequestSetupFailure(t *testing.T) {
 			store := &trackedPayments{PaymentsRepository: repository.NewPaymentsRepository()}
 			gateway := newImposterTestAPI(t, store, endpoint, time.Second)
 			response := httptest.NewRecorder()
-			gateway.router.ServeHTTP(response, bankTestRequest())
+			gateway.router.ServeHTTP(response, bankTestRequest("merchant", "setup-failure"))
 
 			require.Equal(t, http.StatusInternalServerError, response.Code)
 			assert.JSONEq(t, `{"message":"Could not prepare the payment request"}`, response.Body.String())
@@ -334,9 +349,9 @@ func TestGatewayBankRequestSetupFailure(t *testing.T) {
 	}
 }
 
-func bankTestRequest() *http.Request {
+func bankTestRequest(merchantID, requestKey string) *http.Request {
 	year := time.Now().UTC().Year() + 1
-	body := fmt.Sprintf(`{"card_number":"2222405343240020","expiry_month":12,"expiry_year":%d,"currency":"GBP","amount":100,"cvv":"012"}`, year)
+	body := fmt.Sprintf(`{"merchant_id":%q,"request_key":%q,"card_number":"2222405343240020","expiry_month":12,"expiry_year":%d,"currency":"GBP","amount":100,"cvv":"012"}`, merchantID, requestKey, year)
 	return httptest.NewRequest(http.MethodPost, "/api/payments", strings.NewReader(body))
 }
 
@@ -345,5 +360,5 @@ func newImposterTestAPI(t *testing.T, store *trackedPayments, url string, timeou
 	var providers bank.Registry
 	require.NoError(t, providers.Register(imposter.ID, imposter.NewClient(url, timeout)))
 	counters := newPaymentCounters()
-	return newAPI(handlers.NewPaymentsHandler(store, providers, selectProvider, counters, nil), counters, nil)
+	return newAPI(handlers.NewPaymentsHandler(store, repository.NewRequestsRepository(), providers, selectProvider, counters, nil), counters, nil)
 }

@@ -20,8 +20,14 @@ type paymentStore interface {
 	SaveSubmission(submission models.PaymentSubmission)
 }
 
+type requestStore interface {
+	GetPaymentID(merchantID, requestKey string) (string, bool)
+	Claim(merchantID, requestKey, paymentID string) (id string, claimed bool)
+}
+
 type PaymentsHandler struct {
 	storage        paymentStore
+	requests       requestStore
 	providers      bank.Registry
 	selectProvider bank.Selector
 	waitForRetry   func(context.Context, time.Duration) error
@@ -29,9 +35,10 @@ type PaymentsHandler struct {
 	logger         *slog.Logger
 }
 
-func NewPaymentsHandler(storage paymentStore, providers bank.Registry, selectProvider bank.Selector, counters PaymentCounters, logger *slog.Logger) *PaymentsHandler {
+func NewPaymentsHandler(storage paymentStore, requests requestStore, providers bank.Registry, selectProvider bank.Selector, counters PaymentCounters, logger *slog.Logger) *PaymentsHandler {
 	return &PaymentsHandler{
 		storage:        storage,
+		requests:       requests,
 		providers:      providers,
 		selectProvider: selectProvider,
 		waitForRetry:   waitForRetry,
@@ -47,7 +54,7 @@ func NewPaymentsHandler(storage paymentStore, providers bank.Registry, selectPro
 // @Produce json
 // @Param id path string true "Gateway payment ID"
 // @Success 200 {object} models.PostPaymentResponse
-// @Failure 404 {object} models.ErrorResponse "Unknown payment ID"
+// @Failure 404 {object} models.ErrorResponse "Unknown payment ID or bank decision still pending or unresolved"
 // @Router /api/payments/{id} [get]
 func (h *PaymentsHandler) GetHandler() http.HandlerFunc {
 	return h.observe(GetPaymentRoute, func(w http.ResponseWriter, r *http.Request) paymentOutcome {
@@ -65,12 +72,14 @@ func (h *PaymentsHandler) GetHandler() http.HandlerFunc {
 //
 // @Summary Process a payment or zero-amount verification
 // @Description Expiry months are inclusive in UTC. Currency is normalized to uppercase and must be supported by the provider selected by the gateway. Imposter Bank supports GBP, USD, and EUR. An amount of zero requests verification.
+// @Description Provide a new request_key for each intended payment and reuse it with the same merchant_id on retries. Both fields are nonblank and case-sensitive. A duplicate returns the original payment ID, which can be used to retrieve a confirmed bank decision.
 // @Tags payments
 // @Accept json
 // @Produce json
 // @Param payment body models.PostPaymentRequest true "Payment request"
 // @Success 201 {object} models.PostPaymentResponse "Authorized or declined"
 // @Failure 400 {object} models.RejectedPaymentResponse "Invalid payment request"
+// @Failure 409 {object} models.DuplicatePaymentResponse "Duplicate payment request with the original payment ID"
 // @Failure 500 {object} models.ErrorResponse "The gateway could not prepare the payment request"
 // @Failure 503 {object} models.ErrorResponse "The gateway could not obtain a bank decision"
 // @Router /api/payments [post]
@@ -84,6 +93,13 @@ func (h *PaymentsHandler) PostHandler() http.HandlerFunc {
 		if reason != "" {
 			writeRejection(w, http.StatusBadRequest, "Expected one JSON payment request")
 			return paymentOutcome{"failed", "merchant", reason}
+		}
+		if reason, message := validateRequestIdentity(request); reason != "" {
+			writeRejection(w, http.StatusBadRequest, message)
+			return paymentOutcome{"failed", "merchant", reason}
+		}
+		if paymentID, found := h.requests.GetPaymentID(request.MerchantID, request.RequestKey); found {
+			return writeDuplicatePayment(w, paymentID)
 		}
 
 		// Validate the payment fields.
@@ -104,12 +120,18 @@ func (h *PaymentsHandler) PostHandler() http.HandlerFunc {
 			return paymentOutcome{"failed", "merchant", "unsupported_currency"}
 		}
 
-		// Generate the payment ID and build the bank request.
+		// Claim the request before saving the submission and calling the bank.
 		id, err := uuid.NewRandom()
 		if err != nil {
 			return h.writePreparationFailure(w, "payment_id_generation_failed")
 		}
 		paymentID := id.String()
+		if err := r.Context().Err(); err != nil {
+			return cancelledPayment(err)
+		}
+		if existingID, claimed := h.requests.Claim(request.MerchantID, request.RequestKey, paymentID); !claimed {
+			return writeDuplicatePayment(w, existingID)
+		}
 
 		bankRequest := bank.PaymentRequest{
 			ReferenceID: paymentID,
@@ -162,6 +184,11 @@ func (h *PaymentsHandler) PostHandler() http.HandlerFunc {
 		}
 		return paymentOutcome{"declined", "none", "none"}
 	})
+}
+
+func writeDuplicatePayment(w http.ResponseWriter, paymentID string) paymentOutcome {
+	writeJSON(w, http.StatusConflict, models.DuplicatePaymentResponse{ID: paymentID, Message: "Duplicate payment request"})
+	return paymentOutcome{"failed", "merchant", "duplicate_request"}
 }
 
 func writeRejection(w http.ResponseWriter, status int, message string) {

@@ -44,7 +44,7 @@ func TestPaymentMetricsAndErrorLogs(t *testing.T) {
 	var providers bank.Registry
 	require.NoError(t, providers.Register(imposter.ID, imposter.NewClient(upstream.URL, time.Second)))
 	counters := newPaymentCounters()
-	gateway := newAPI(handlers.NewPaymentsHandler(repository.NewPaymentsRepository(), providers, selectProvider, counters, logger), counters, logger)
+	gateway := newAPI(handlers.NewPaymentsHandler(repository.NewPaymentsRepository(), repository.NewRequestsRepository(), providers, selectProvider, counters, logger), counters, logger)
 	serve := func(r *http.Request) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
 		gateway.router.ServeHTTP(response, r)
@@ -76,13 +76,15 @@ func TestPaymentMetricsAndErrorLogs(t *testing.T) {
 	assert.Empty(t, logs.String())
 
 	reply.Store(&bankReply{200, `{"authorized":true}`})
-	first := serve(bankTestRequest())
+	first := serve(bankTestRequest("metrics-merchant", "authorized-key"))
 	require.Equal(t, http.StatusCreated, first.Code)
 	var payment struct{ ID string }
 	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &payment))
 	require.Equal(t, http.StatusOK, get("/api/payments/"+payment.ID).Code)
+	require.Equal(t, http.StatusConflict, serve(bankTestRequest("metrics-merchant", "authorized-key")).Code)
+	assert.EqualValues(t, 1, calls.Load())
 	reply.Store(&bankReply{200, `{"authorized":false}`})
-	require.Equal(t, http.StatusCreated, serve(bankTestRequest()).Code)
+	require.Equal(t, http.StatusCreated, serve(bankTestRequest("metrics-merchant", "declined-key")).Code)
 	assert.Empty(t, logs.String())
 
 	ids := make(map[string]bool)
@@ -96,7 +98,8 @@ func TestPaymentMetricsAndErrorLogs(t *testing.T) {
 	} {
 		logs.Reset()
 		reply.Store(&bankReply{failure.status, `{"detail":"private-bank-body"}`})
-		request := bankTestRequest()
+		requestKey := fmt.Sprintf("failure-%d-%s", failure.status, failure.reason)
+		request := bankTestRequest("metrics-merchant", requestKey)
 		request.URL.RawQuery = "secret=hidden-query"
 		request.Header.Set("Authorization", "dummy-credential")
 		response := serve(request)
@@ -119,7 +122,7 @@ func TestPaymentMetricsAndErrorLogs(t *testing.T) {
 		assert.Equal(t, float64(failure.status), event["upstream_status"])
 		assert.Regexp(t, uuidV4Pattern, event["payment_id"])
 
-		for _, secret := range []string{"2222405343240020", "hidden-query", "dummy-credential", "private-bank-body", `"cvv"`, `"expiry_month"`, `"card_number_last_four"`} {
+		for _, secret := range []string{"2222405343240020", "hidden-query", "dummy-credential", "private-bank-body", "metrics-merchant", requestKey, `"cvv"`, `"expiry_month"`, `"card_number_last_four"`} {
 			assert.NotContains(t, raw, secret)
 			assert.NotContains(t, scrape(), secret)
 		}
@@ -128,12 +131,13 @@ func TestPaymentMetricsAndErrorLogs(t *testing.T) {
 
 	final := scrape()
 	for _, sample := range []string{
-		`payment_gateway_requests_total{route="POST /api/payments"} 7`,
+		`payment_gateway_requests_total{route="POST /api/payments"} 8`,
 		`payment_gateway_requests_total{route="GET /api/payments/{id}"} 3`,
 		`payment_gateway_request_outcomes_total{route="GET /api/payments/{id}",outcome="failed",source="merchant",reason="payment_not_found"} 2`,
 		`payment_gateway_request_outcomes_total{route="GET /api/payments/{id}",outcome="retrieved",source="none",reason="none"} 1`,
 		`payment_gateway_request_outcomes_total{route="POST /api/payments",outcome="failed",source="merchant",reason="invalid_json"} 1`,
 		`payment_gateway_request_outcomes_total{route="POST /api/payments",outcome="failed",source="merchant",reason="request_too_large"} 1`,
+		`payment_gateway_request_outcomes_total{route="POST /api/payments",outcome="failed",source="merchant",reason="duplicate_request"} 1`,
 		`payment_gateway_request_outcomes_total{route="POST /api/payments",outcome="authorized",source="none",reason="none"} 1`,
 		`payment_gateway_request_outcomes_total{route="POST /api/payments",outcome="declined",source="none",reason="none"} 1`,
 		`payment_gateway_request_outcomes_total{route="POST /api/payments",outcome="failed",source="bank",reason="authentication_failed"} 2`,
@@ -161,9 +165,9 @@ func TestGatewayFailureTelemetry(t *testing.T) {
 				require.NoError(t, providers.Register(imposter.ID, imposter.NewClient("http://[", time.Second)))
 			}
 			counters := newPaymentCounters()
-			gateway := newAPI(handlers.NewPaymentsHandler(repository.NewPaymentsRepository(), providers, selectProvider, counters, logger), counters, logger)
+			gateway := newAPI(handlers.NewPaymentsHandler(repository.NewPaymentsRepository(), repository.NewRequestsRepository(), providers, selectProvider, counters, logger), counters, logger)
 			response := httptest.NewRecorder()
-			gateway.router.ServeHTTP(response, bankTestRequest())
+			gateway.router.ServeHTTP(response, bankTestRequest("metrics-merchant", "setup-failure"))
 			require.Equal(t, http.StatusInternalServerError, response.Code)
 			requestID := response.Header().Get("X-Request-ID")
 			require.NotEmpty(t, requestID)

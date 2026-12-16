@@ -17,7 +17,7 @@ const docTemplate = `{
     "paths": {
         "/api/payments": {
             "post": {
-                "description": "Expiry months are inclusive in UTC. Currency is normalized to uppercase and must be supported by the provider selected by the gateway. Imposter Bank supports GBP, USD, and EUR. An amount of zero requests verification.",
+                "description": "Expiry months are inclusive in UTC. Currency is normalized to uppercase and must be supported by the provider selected by the gateway. Imposter Bank supports GBP, USD, and EUR. An amount of zero requests verification.\nProvide a new request_key for each intended payment and reuse it with the same merchant_id on retries. Both fields are nonblank and case-sensitive. A duplicate returns the original payment ID, which can be used to retrieve a confirmed bank decision.",
                 "consumes": [
                     "application/json"
                 ],
@@ -50,6 +50,12 @@ const docTemplate = `{
                         "description": "Invalid payment request",
                         "schema": {
                             "$ref": "#/definitions/models.RejectedPaymentResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Duplicate payment request with the original payment ID",
+                        "schema": {
+                            "$ref": "#/definitions/models.DuplicatePaymentResponse"
                         }
                     },
                     "500": {
@@ -93,7 +99,7 @@ const docTemplate = `{
                         }
                     },
                     "404": {
-                        "description": "Unknown payment ID",
+                        "description": "Unknown payment ID or bank decision still pending or unresolved",
                         "schema": {
                             "$ref": "#/definitions/models.ErrorResponse"
                         }
@@ -123,6 +129,22 @@ const docTemplate = `{
             "properties": {
                 "message": {
                     "type": "string"
+                }
+            }
+        },
+        "models.DuplicatePaymentResponse": {
+            "type": "object",
+            "required": [
+                "id",
+                "message"
+            ],
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string",
+                    "example": "Duplicate payment request"
                 }
             }
         },
@@ -156,7 +178,9 @@ const docTemplate = `{
                 "currency",
                 "cvv",
                 "expiry_month",
-                "expiry_year"
+                "expiry_year",
+                "merchant_id",
+                "request_key"
             ],
             "properties": {
                 "amount": {
@@ -189,6 +213,16 @@ const docTemplate = `{
                 },
                 "expiry_year": {
                     "type": "integer"
+                },
+                "merchant_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "example": "merchant-123"
+                },
+                "request_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "example": "order-123-payment-1"
                 }
             }
         },

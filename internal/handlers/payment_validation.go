@@ -34,6 +34,17 @@ func decodePaymentRequest(w http.ResponseWriter, r *http.Request) (models.PostPa
 	return models.PostPaymentRequest{}, "invalid_json"
 }
 
+func validateRequestIdentity(request models.PostPaymentRequest) (reason, message string) {
+	switch {
+	case strings.TrimSpace(request.MerchantID) == "":
+		return "invalid_merchant_id", "merchant_id must be a nonblank string"
+	case strings.TrimSpace(request.RequestKey) == "":
+		return "invalid_request_key", "request_key must be a nonblank string"
+	default:
+		return "", ""
+	}
+}
+
 func validatePayment(request models.PostPaymentRequest, now time.Time) (reason, message string) {
 	switch {
 	case request.CardNumber == nil || !isASCIIDigits(*request.CardNumber, 14, 19):
