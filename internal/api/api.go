@@ -60,15 +60,13 @@ func (w serverErrorWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (a *Api) Run(ctx context.Context, addr string) error {
+func (a *Api) Run(ctx context.Context, listener net.Listener) error {
+	g, ctx := errgroup.WithContext(ctx)
 	httpServer := &http.Server{
-		Addr:        addr,
 		Handler:     a.router,
 		ErrorLog:    log.New(serverErrorWriter{a.logger}, "", 0),
 		BaseContext: func(_ net.Listener) context.Context { return ctx },
 	}
-
-	g, ctx := errgroup.WithContext(ctx)
 
 	g.Go(func() error {
 		<-ctx.Done()
@@ -81,7 +79,7 @@ func (a *Api) Run(ctx context.Context, addr string) error {
 	})
 
 	g.Go(func() error {
-		err := httpServer.ListenAndServe()
+		err := httpServer.Serve(listener)
 		if err != nil && err != http.ErrServerClosed {
 			return fmt.Errorf("listen and serve HTTP: %w", err)
 		}

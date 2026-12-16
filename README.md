@@ -20,6 +20,10 @@ Run `go run .` from the repository root to load the local Imposter Bank configur
 
 Pass `-provider-config /path/to/providers.json` to load another file, including a Secret mounted by Kubernetes. The gateway reads the provider endpoints and credentials at startup. [Provider configuration](docs/implementations/step03-provider-modularization.md#provider-configuration)
 
+### Running tests
+
+Run `make test` for the existing Go tests and the HTTP integration suite. Run `make test-integration` for the HTTP suite alone. It starts the gateway and a bank fixture on local ephemeral ports. [Step 5 integration tests](docs/implementations/step05-http-integration-tests.md)
+
 ### Retrying payment requests
 
 Send `merchant_id` and `request_key` in the `POST /api/payments` body. Use a new key for each intended payment and reuse the same key on retries. The gateway returns `409 Conflict` and the original payment `id` if it has already accepted that pair. Use `GET /api/payments/{id}` to retrieve the confirmed bank decision. A pending or unresolved decision returns `404`.
