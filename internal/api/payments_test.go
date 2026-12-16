@@ -344,5 +344,6 @@ func newImposterTestAPI(t *testing.T, store *trackedPayments, url string, timeou
 	t.Helper()
 	var providers bank.Registry
 	require.NoError(t, providers.Register(imposter.ID, imposter.NewClient(url, timeout)))
-	return newAPI(handlers.NewPaymentsHandler(store, providers, selectProvider))
+	counters := newPaymentCounters()
+	return newAPI(handlers.NewPaymentsHandler(store, providers, selectProvider, counters, nil), counters, nil)
 }

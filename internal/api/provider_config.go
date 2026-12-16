@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -24,6 +25,9 @@ func loadProviders(path string, factories map[string]providerFactory) (bank.Regi
 	var providers bank.Registry
 	file, err := os.Open(path)
 	if err != nil {
+		if pathError, ok := errors.AsType[*os.PathError](err); ok {
+			err = pathError.Err
+		}
 		return providers, fmt.Errorf("open provider configuration: %w", err)
 	}
 	defer file.Close()

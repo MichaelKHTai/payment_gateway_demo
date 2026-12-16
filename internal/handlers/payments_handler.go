@@ -3,7 +3,9 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,6 +19,8 @@ import (
 
 const maxPaymentRequestBytes = 64 << 10
 
+var errExtraPaymentJSON = errors.New("extra JSON after payment request")
+
 type paymentStore interface {
 	GetPayment(id string) *models.PostPaymentResponse
 	SaveSubmission(submission models.PaymentSubmission)
@@ -27,14 +31,18 @@ type PaymentsHandler struct {
 	providers      bank.Registry
 	selectProvider bank.Selector
 	waitForRetry   func(context.Context, time.Duration) error
+	counters       PaymentCounters
+	logger         *slog.Logger
 }
 
-func NewPaymentsHandler(storage paymentStore, providers bank.Registry, selectProvider bank.Selector) *PaymentsHandler {
+func NewPaymentsHandler(storage paymentStore, providers bank.Registry, selectProvider bank.Selector, counters PaymentCounters, logger *slog.Logger) *PaymentsHandler {
 	return &PaymentsHandler{
 		storage:        storage,
 		providers:      providers,
 		selectProvider: selectProvider,
 		waitForRetry:   waitForRetry,
+		counters:       counters,
+		logger:         logger,
 	}
 }
 
@@ -48,14 +56,15 @@ func NewPaymentsHandler(storage paymentStore, providers bank.Registry, selectPro
 // @Failure 404 {object} models.ErrorResponse "Unknown payment ID"
 // @Router /api/payments/{id} [get]
 func (h *PaymentsHandler) GetHandler() http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+	return h.observe(GetPaymentRoute, func(w http.ResponseWriter, r *http.Request) paymentOutcome {
 		payment := h.storage.GetPayment(chi.URLParam(r, "id"))
 		if payment == nil {
 			writeJSON(w, http.StatusNotFound, models.ErrorResponse{Message: "Payment not found"})
-			return
+			return paymentOutcome{"failed", "merchant", "payment_not_found"}
 		}
 		writeJSON(w, http.StatusOK, payment)
-	}
+		return paymentOutcome{"retrieved", "none", "none"}
+	})
 }
 
 // PostHandler validates card details and stores the acquiring bank's decision.
@@ -72,34 +81,52 @@ func (h *PaymentsHandler) GetHandler() http.HandlerFunc {
 // @Failure 503 {object} models.ErrorResponse "The gateway could not obtain a bank decision"
 // @Router /api/payments [post]
 func (h *PaymentsHandler) PostHandler() http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+	return h.observe(PostPaymentRoute, func(w http.ResponseWriter, r *http.Request) paymentOutcome {
+		if r.ContentLength > maxPaymentRequestBytes {
+			writeRejection(w, http.StatusBadRequest, "Expected one JSON payment request")
+			return paymentOutcome{"failed", "merchant", "request_too_large"}
+		}
 		var request models.PostPaymentRequest
 		body := http.MaxBytesReader(w, r.Body, maxPaymentRequestBytes)
 		decoder := json.NewDecoder(body)
-		if err := decoder.Decode(&request); err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
-			writeRejection(w, http.StatusBadRequest, "Expected one JSON payment request")
-			return
+		err := decoder.Decode(&request)
+		if err == nil {
+			err = decoder.Decode(new(json.RawMessage))
+			if err == io.EOF {
+				err = nil
+			} else if err == nil {
+				err = errExtraPaymentJSON
+			}
 		}
-		if message := validatePayment(request, time.Now()); message != "" {
+		if err := r.Context().Err(); err != nil {
+			return cancelledPayment(err)
+		}
+		if err != nil {
+			reason := "invalid_json"
+			if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+				reason = "request_too_large"
+			}
+			writeRejection(w, http.StatusBadRequest, "Expected one JSON payment request")
+			return paymentOutcome{"failed", "merchant", reason}
+		}
+		if reason, message := validatePayment(request, time.Now()); reason != "" {
 			writeRejection(w, http.StatusBadRequest, message)
-			return
+			return paymentOutcome{"failed", "merchant", reason}
 		}
 		providerID := h.selectProvider(*request.CardNumber)
 		provider, found := h.providers.Get(providerID)
 		if !found {
-			writePreparationFailure(w)
-			return
+			return h.writePreparationFailure(w, "provider_not_registered")
 		}
 		currency := strings.ToUpper(*request.Currency)
 		if currencies := provider.Currencies(); !slices.Contains(currencies, currency) {
 			writeRejection(w, http.StatusBadRequest, unsupportedCurrencyMessage(currencies))
-			return
+			return paymentOutcome{"failed", "merchant", "unsupported_currency"}
 		}
 
 		id, err := uuid.NewRandom()
 		if err != nil {
-			writePreparationFailure(w)
-			return
+			return h.writePreparationFailure(w, "payment_id_generation_failed")
 		}
 		paymentID := id.String()
 
@@ -119,12 +146,11 @@ func (h *PaymentsHandler) PostHandler() http.HandlerFunc {
 		h.storage.SaveSubmission(submission)
 		authorized, failure := h.submitPayment(r.Context(), provider, bankRequest, &submission)
 		if failure != nil {
-			status, response := failure.Response()
 			h.storage.SaveSubmission(submission)
-			if r.Context().Err() == nil {
-				writeJSON(w, status, response)
+			if err := r.Context().Err(); err != nil {
+				return cancelledPayment(err)
 			}
-			return
+			return h.writeAuthorizationFailure(w, failure, paymentID, providerID)
 		}
 
 		paymentType := models.PaymentTypePayment
@@ -145,30 +171,34 @@ func (h *PaymentsHandler) PostHandler() http.HandlerFunc {
 		submission.Confirmed = true
 		h.storage.SaveSubmission(submission)
 		writeJSON(w, http.StatusCreated, payment)
-	}
+		if authorized {
+			return paymentOutcome{"authorized", "none", "none"}
+		}
+		return paymentOutcome{"declined", "none", "none"}
+	})
 }
 
-func validatePayment(request models.PostPaymentRequest, now time.Time) string {
+func validatePayment(request models.PostPaymentRequest, now time.Time) (reason, message string) {
 	switch {
 	case request.CardNumber == nil || !isASCIIDigits(*request.CardNumber, 14, 19):
-		return "card_number must contain 14 to 19 digits"
+		return "invalid_card_number", "card_number must contain 14 to 19 digits"
 	case request.ExpiryMonth == nil || *request.ExpiryMonth < 1 || *request.ExpiryMonth > 12:
-		return "expiry_month must be between 1 and 12"
+		return "invalid_expiry_month", "expiry_month must be between 1 and 12"
 	case request.ExpiryYear == nil:
-		return "expiry_year is required"
+		return "missing_expiry_year", "expiry_year is required"
 	case request.Currency == nil || !isCurrencyCode(*request.Currency):
-		return "currency must contain 3 ASCII letters"
+		return "invalid_currency", "currency must contain 3 ASCII letters"
 	case request.Amount == nil || *request.Amount < 0:
-		return "amount must be a non-negative integer in minor units"
+		return "invalid_amount", "amount must be a non-negative integer in minor units"
 	case request.CVV == nil || !isASCIIDigits(*request.CVV, 3, 4):
-		return "cvv must contain 3 or 4 digits"
+		return "invalid_cvv", "cvv must contain 3 or 4 digits"
 	}
 
 	now = now.UTC()
 	if *request.ExpiryYear < now.Year() || *request.ExpiryYear == now.Year() && *request.ExpiryMonth < int(now.Month()) {
-		return "card has expired"
+		return "card_expired", "card has expired"
 	}
-	return ""
+	return "", ""
 }
 
 func isCurrencyCode(value string) bool {
@@ -212,11 +242,6 @@ func isASCIIDigits(value string, minLength, maxLength int) bool {
 
 func writeRejection(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, models.RejectedPaymentResponse{PaymentStatus: models.StatusRejected, Message: message})
-}
-
-func writePreparationFailure(w http.ResponseWriter) {
-	status, response := (models.GatewayError{Code: models.PaymentPreparationFailed}).Response()
-	writeJSON(w, status, response)
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

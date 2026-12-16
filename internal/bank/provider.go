@@ -26,10 +26,20 @@ const (
 	Lookup
 )
 
+type BadGatewayReason uint8
+
+const (
+	BadGatewayResponse BadGatewayReason = iota
+	TransportError
+	InvalidResponse
+	UnexpectedStatus
+)
+
 type AuthorizationFailure struct {
-	Error      models.GatewayError
-	Action     RecoveryAction
-	Diagnostic models.BankError
+	BadGatewayReason BadGatewayReason
+	Error            models.GatewayError
+	Action           RecoveryAction
+	Diagnostic       models.BankError
 }
 
 type LookupStatus uint8

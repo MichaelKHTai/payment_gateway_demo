@@ -54,9 +54,10 @@ func TestAuthorizeResponseSizeLimit(t *testing.T) {
 	}{
 		{"at the limit", maxResponseBytes, true, nil},
 		{"above the limit", maxResponseBytes + 1, false, &bank.AuthorizationFailure{
-			Error:      models.GatewayError{Code: models.ProviderBadGateway},
-			Action:     bank.Stop,
-			Diagnostic: models.BankError{HTTPStatus: http.StatusOK},
+			BadGatewayReason: bank.InvalidResponse,
+			Error:            models.GatewayError{Code: models.ProviderBadGateway},
+			Action:           bank.Stop,
+			Diagnostic:       models.BankError{HTTPStatus: http.StatusOK},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

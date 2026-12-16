@@ -1,10 +1,12 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,6 +21,19 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type recordedPaymentCounters struct {
+	requests []string
+	outcomes []paymentOutcome
+}
+
+func (c *recordedPaymentCounters) RecordRequest(route string) {
+	c.requests = append(c.requests, route)
+}
+
+func (c *recordedPaymentCounters) RecordOutcome(_, outcome, source, reason string) {
+	c.outcomes = append(c.outcomes, paymentOutcome{outcome, source, reason})
+}
 
 type testPaymentBank struct {
 	bank.Provider
@@ -102,6 +117,9 @@ func TestBankRetryAndLookup(t *testing.T) {
 				},
 			}
 			handler := newRetryTestHandler(t, store, provider)
+			var logs bytes.Buffer
+			counters := new(recordedPaymentCounters)
+			handler.counters, handler.logger = counters, slog.New(slog.NewJSONHandler(&logs, nil))
 			handler.waitForRetry = func(_ context.Context, delay time.Duration) error {
 				events = append(events, delay.String())
 				return nil
@@ -110,6 +128,23 @@ func TestBankRetryAndLookup(t *testing.T) {
 			handler.PostHandler().ServeHTTP(response, newRetryTestRequest(context.Background()))
 			require.Equal(t, tc.responseCode, response.Code, response.Body.String())
 			assert.Equal(t, tc.events, strings.Join(events, " "))
+			assert.Equal(t, []string{PostPaymentRoute}, counters.requests)
+			require.Len(t, counters.outcomes, 1)
+			if tc.responseCode == http.StatusCreated {
+				assert.Equal(t, paymentOutcome{strings.ToLower(tc.paymentStatus), "none", "none"}, counters.outcomes[0])
+				assert.Empty(t, logs.String())
+			} else {
+				assert.Equal(t, "bank", counters.outcomes[0].source)
+				assert.Equal(t, "failed", counters.outcomes[0].outcome)
+				assert.Equal(t, 1, strings.Count(logs.String(), "\n"))
+				assert.NotEmpty(t, response.Header().Get("X-Request-ID"))
+				switch tc.name {
+				case "bank client timeout":
+					assert.Equal(t, "timeout", counters.outcomes[0].reason)
+				case "failed lookup":
+					assert.Equal(t, "unavailable", counters.outcomes[0].reason)
+				}
+			}
 			stored := store.GetSubmission(sent.ReferenceID)
 			require.NotNil(t, stored)
 			assert.Equal(t, imposter.ID, stored.ProviderID)
@@ -155,6 +190,9 @@ func TestCancellationInterruptsPaymentRetryWait(t *testing.T) {
 	}
 	store := repository.NewPaymentsRepository()
 	handler := newRetryTestHandler(t, store, provider)
+	var logs bytes.Buffer
+	counters := new(recordedPaymentCounters)
+	handler.counters, handler.logger = counters, slog.New(slog.NewJSONHandler(&logs, nil))
 	handler.waitForRetry = func(ctx context.Context, delay time.Duration) error {
 		close(waiting)
 		return waitForRetry(ctx, delay)
@@ -175,6 +213,9 @@ func TestCancellationInterruptsPaymentRetryWait(t *testing.T) {
 		t.Fatal("gateway did not cancel the retry wait")
 	}
 	assert.Equal(t, 1, calls)
+	assert.Equal(t, []string{PostPaymentRoute}, counters.requests)
+	assert.Equal(t, []paymentOutcome{{"cancelled", "none", "request_cancelled"}}, counters.outcomes)
+	assert.Empty(t, logs.String())
 	submission := store.GetSubmission(referenceID)
 	require.NotNil(t, submission)
 	assert.Equal(t, []models.BankError{{HTTPStatus: http.StatusTooManyRequests, Body: "slow down"}}, submission.BankErrors)
@@ -184,7 +225,7 @@ func newRetryTestHandler(t *testing.T, store paymentStore, provider bank.Provide
 	t.Helper()
 	var registry bank.Registry
 	require.NoError(t, registry.Register(imposter.ID, provider))
-	return NewPaymentsHandler(store, registry, func(string) string { return imposter.ID })
+	return NewPaymentsHandler(store, registry, func(string) string { return imposter.ID }, nil, nil)
 }
 
 func newRetryTestRequest(ctx context.Context) *http.Request {

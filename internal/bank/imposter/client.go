@@ -92,7 +92,9 @@ func (c *Client) Authorize(ctx context.Context, payment bank.PaymentRequest) (bo
 		return false, failure
 	}
 	if err != nil {
-		return false, transportFailure(ctx, err)
+		failure := transportFailure(ctx, err)
+		failure.Diagnostic.HTTPStatus = response.StatusCode
+		return false, failure
 	}
 	var decision struct {
 		Authorized *bool `json:"authorized"`
@@ -122,7 +124,7 @@ func transportFailure(ctx context.Context, err error) *bank.AuthorizationFailure
 	if ctx.Err() == nil && errors.As(err, &networkError) && networkError.Timeout() {
 		return &bank.AuthorizationFailure{Error: models.GatewayError{Code: models.ProviderTimeout}, Action: bank.Retry}
 	}
-	return &bank.AuthorizationFailure{Error: models.GatewayError{Code: models.ProviderBadGateway}}
+	return &bank.AuthorizationFailure{Error: models.GatewayError{Code: models.ProviderBadGateway}, BadGatewayReason: bank.TransportError}
 }
 
 func responseFailure(status int) *bank.AuthorizationFailure {
@@ -140,8 +142,10 @@ func responseFailure(status int) *bank.AuthorizationFailure {
 		failure.Error.Code, failure.Action = models.ProviderUnavailable, bank.Lookup
 	case http.StatusGatewayTimeout:
 		failure.Error.Code, failure.Action = models.ProviderTimeout, bank.Lookup
+	case http.StatusOK:
+		failure.Error.Code, failure.BadGatewayReason = models.ProviderBadGateway, bank.InvalidResponse
 	default:
-		failure.Error.Code = models.ProviderBadGateway
+		failure.Error.Code, failure.BadGatewayReason = models.ProviderBadGateway, bank.UnexpectedStatus
 	}
 	return failure
 }

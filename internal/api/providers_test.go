@@ -87,7 +87,8 @@ func TestProviderRouting(t *testing.T) {
 			return selectProvider(cardNumber)
 		}
 	}
-	gateway := newAPI(handlers.NewPaymentsHandler(store, providers, selector))
+	counters := newPaymentCounters()
+	gateway := newAPI(handlers.NewPaymentsHandler(store, providers, selector, counters, nil), counters, nil)
 	post := func(cardSuffix, currency string, amount int) *httptest.ResponseRecorder {
 		expiryYear := time.Now().UTC().Year() + 1
 		body := fmt.Sprintf(`{"card_number":"222240534324002%s","expiry_month":10,"expiry_year":%d,"currency":%q,"amount":%d,"cvv":"012"}`, cardSuffix, expiryYear, currency, amount)
@@ -138,10 +139,10 @@ func TestProviderRouting(t *testing.T) {
 
 func TestProviderConfigStartup(t *testing.T) {
 	const valid = `{"imposter_bank":{"endpoint":"http://localhost:8080/payments"}}`
-	gateway, err := New(writeProviderConfig(t, valid))
+	gateway, err := New(writeProviderConfig(t, valid), nil)
 	require.NoError(t, err)
 	require.NotNil(t, gateway)
-	_, err = New(filepath.Join(t.TempDir(), "missing.json"))
+	_, err = New(filepath.Join(t.TempDir(), "missing.json"), nil)
 	require.ErrorContains(t, err, "open provider configuration")
 
 	for _, tc := range []struct{ name, config, message string }{
@@ -153,7 +154,7 @@ func TestProviderConfigStartup(t *testing.T) {
 		{"trailing JSON", valid + ` {}`, "one JSON object"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := New(writeProviderConfig(t, tc.config))
+			_, err := New(writeProviderConfig(t, tc.config), nil)
 			require.ErrorContains(t, err, tc.message)
 			assert.NotContains(t, err.Error(), "dummy-secret")
 		})

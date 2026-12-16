@@ -8,7 +8,7 @@ import (
 	"github.com/cko-recruitment/payment-gateway-challenge-go/internal/models"
 )
 
-func (h *PaymentsHandler) submitPayment(ctx context.Context, provider bank.Provider, payment bank.PaymentRequest, submission *models.PaymentSubmission) (bool, *models.GatewayError) {
+func (h *PaymentsHandler) submitPayment(ctx context.Context, provider bank.Provider, payment bank.PaymentRequest, submission *models.PaymentSubmission) (bool, *bank.AuthorizationFailure) {
 	maxAttempts := provider.MaxAttempts()
 	for attempt := 0; attempt < maxAttempts && ctx.Err() == nil; attempt++ {
 		authorized, failure := provider.Authorize(ctx, payment)
@@ -19,7 +19,7 @@ func (h *PaymentsHandler) submitPayment(ctx context.Context, provider bank.Provi
 			submission.BankErrors = append(submission.BankErrors, failure.Diagnostic)
 		}
 		if ctx.Err() != nil {
-			return false, &failure.Error
+			return false, failure
 		}
 
 		retryNumber := attempt + 1
@@ -32,7 +32,7 @@ func (h *PaymentsHandler) submitPayment(ctx context.Context, provider bank.Provi
 		case bank.Lookup:
 			lookup, err := provider.LookupPayment(ctx, payment.ReferenceID)
 			if err != nil {
-				return false, &failure.Error
+				return false, failure
 			}
 			switch lookup {
 			case bank.LookupAuthorized, bank.LookupDeclined:
@@ -43,9 +43,9 @@ func (h *PaymentsHandler) submitPayment(ctx context.Context, provider bank.Provi
 				}
 			}
 		}
-		return false, &failure.Error
+		return false, failure
 	}
-	return false, &models.GatewayError{Code: models.ProviderBadGateway}
+	return false, &bank.AuthorizationFailure{Error: models.GatewayError{Code: models.ProviderBadGateway}}
 }
 
 func bankDecision(authorized bool) string {

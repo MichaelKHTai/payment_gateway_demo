@@ -28,7 +28,7 @@ func TestGetPaymentHandler(t *testing.T) {
 	ps := repository.NewPaymentsRepository()
 	ps.AddPayment(payment)
 
-	payments := NewPaymentsHandler(ps, bank.Registry{}, nil)
+	payments := NewPaymentsHandler(ps, bank.Registry{}, nil, nil, nil)
 
 	r := chi.NewRouter()
 	r.Get("/api/payments/{id}", payments.GetHandler())
@@ -73,6 +73,10 @@ func TestValidatePaymentExpiryUsesUTC(t *testing.T) {
 	}
 	zone := time.FixedZone("UTC-05", -5*60*60)
 	lastMinute := time.Date(2030, time.December, 31, 18, 59, 0, 0, zone)
-	assert.Empty(t, validatePayment(request, lastMinute))
-	assert.Equal(t, "card has expired", validatePayment(request, lastMinute.Add(time.Minute)))
+	reason, message := validatePayment(request, lastMinute)
+	assert.Empty(t, reason)
+	assert.Empty(t, message)
+	reason, message = validatePayment(request, lastMinute.Add(time.Minute))
+	assert.Equal(t, "card_expired", reason)
+	assert.Equal(t, "card has expired", message)
 }
