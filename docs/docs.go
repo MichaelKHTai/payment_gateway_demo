@@ -47,51 +47,21 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Gateway validation failure or bank error",
+                        "description": "Invalid payment request",
                         "schema": {
-                            "$ref": "#/definitions/models.PaymentErrorResponse"
-                        }
-                    },
-                    "408": {
-                        "description": "Bank timeout",
-                        "schema": {
-                            "$ref": "#/definitions/models.DeclinedPaymentResponse"
-                        }
-                    },
-                    "429": {
-                        "description": "Bank rate limit",
-                        "schema": {
-                            "$ref": "#/definitions/models.DeclinedPaymentResponse"
+                            "$ref": "#/definitions/models.RejectedPaymentResponse"
                         }
                     },
                     "500": {
-                        "description": "Gateway rejection or bank error",
+                        "description": "The gateway could not prepare the payment request",
                         "schema": {
-                            "$ref": "#/definitions/models.PaymentErrorResponse"
-                        }
-                    },
-                    "502": {
-                        "description": "The bank did not provide a valid decision",
-                        "schema": {
-                            "$ref": "#/definitions/models.DeclinedPaymentResponse"
+                            "$ref": "#/definitions/models.ErrorResponse"
                         }
                     },
                     "503": {
-                        "description": "Bank unavailable",
+                        "description": "The gateway could not obtain a bank decision",
                         "schema": {
-                            "$ref": "#/definitions/models.DeclinedPaymentResponse"
-                        }
-                    },
-                    "504": {
-                        "description": "Bank upstream timeout",
-                        "schema": {
-                            "$ref": "#/definitions/models.DeclinedPaymentResponse"
-                        }
-                    },
-                    "default": {
-                        "description": "Other bank error",
-                        "schema": {
-                            "$ref": "#/definitions/models.DeclinedPaymentResponse"
+                            "$ref": "#/definitions/models.ErrorResponse"
                         }
                     }
                 }
@@ -156,24 +126,6 @@ const docTemplate = `{
                 }
             }
         },
-        "models.DeclinedPaymentResponse": {
-            "type": "object",
-            "required": [
-                "message",
-                "payment_status"
-            ],
-            "properties": {
-                "message": {
-                    "type": "string"
-                },
-                "payment_status": {
-                    "type": "string",
-                    "enum": [
-                        "Declined"
-                    ]
-                }
-            }
-        },
         "models.ErrorResponse": {
             "type": "object",
             "required": [
@@ -182,25 +134,6 @@ const docTemplate = `{
             "properties": {
                 "message": {
                     "type": "string"
-                }
-            }
-        },
-        "models.PaymentErrorResponse": {
-            "type": "object",
-            "required": [
-                "message",
-                "payment_status"
-            ],
-            "properties": {
-                "message": {
-                    "type": "string"
-                },
-                "payment_status": {
-                    "type": "string",
-                    "enum": [
-                        "Rejected",
-                        "Declined"
-                    ]
                 }
             }
         },
@@ -306,6 +239,24 @@ const docTemplate = `{
                 },
                 "type": {
                     "$ref": "#/definitions/models.PaymentType"
+                }
+            }
+        },
+        "models.RejectedPaymentResponse": {
+            "type": "object",
+            "required": [
+                "message",
+                "payment_status"
+            ],
+            "properties": {
+                "message": {
+                    "type": "string"
+                },
+                "payment_status": {
+                    "type": "string",
+                    "enum": [
+                        "Rejected"
+                    ]
                 }
             }
         }

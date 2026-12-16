@@ -22,6 +22,6 @@ These responses are part of the Step 2 design. Use a test HTTP server when a res
 | `502 Bad Gateway` | An upstream failure may leave the payment outcome unknown. Look up the reference before retrying. |
 | `503 Service Unavailable` | The service is temporarily unavailable and the outcome may be unknown. Look up the reference before retrying. The simulator already provides this response. |
 | `504 Gateway Timeout` | An upstream timeout may leave the payment outcome unknown. Look up the reference before retrying. |
-| Other HTTP errors, including `400`, `404`, and `500` | Return the bank HTTP status immediately with `Declined`. |
+| Other HTTP errors, including `400`, `401`, `403`, `404`, and `500` | End the submission with `503` and a gateway-owned message. |
 
-Test bank client timeouts with a server that delays its response. The gateway treats a client timeout as `408` while the incoming request remains active. Other transport failures and invalid bank responses return `502` with `Declined` and end the submission immediately. See the [gateway response mapping](../implementations/step02-reference-id-and-bank-error-mapping.md#bank-response-handling).
+Test bank client timeouts with a server that delays its response. If timeouts exhaust the retry budget, the gateway returns `503` with a message. Other transport failures and invalid bank responses also end the submission with `503` and a message. See the [gateway response mapping](../implementations/step02-reference-id-and-bank-error-mapping.md#bank-response-handling).

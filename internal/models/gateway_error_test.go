@@ -9,54 +9,23 @@ import (
 )
 
 func TestGatewayErrorResponse(t *testing.T) {
-	declined := models.PaymentErrorResponse{
-		PaymentStatus: models.StatusDeclined,
-		Message:       "Could not obtain a bank decision",
-	}
-	rejected := models.PaymentErrorResponse{
-		PaymentStatus: models.StatusRejected,
-		Message:       "Could not process payment",
-	}
 	for _, tc := range []struct {
-		name     string
-		code     models.GatewayErrorCode
-		status   int
-		response models.PaymentErrorResponse
+		name    string
+		code    models.GatewayErrorCode
+		status  int
+		message string
 	}{
-		{"bad gateway", models.ProviderBadGateway, http.StatusBadGateway, declined},
-		{"request timeout", models.ProviderTimeout, http.StatusRequestTimeout, declined},
-		{"rate limited", models.ProviderRateLimited, http.StatusTooManyRequests, declined},
-		{"unavailable", models.ProviderUnavailable, http.StatusServiceUnavailable, declined},
-		{"gateway timeout", models.ProviderGatewayTimeout, http.StatusGatewayTimeout, declined},
-		{"payment preparation failed", models.PaymentPreparationFailed, http.StatusInternalServerError, rejected},
+		{"bad gateway", models.ProviderBadGateway, http.StatusServiceUnavailable, "Could not obtain a bank decision"},
+		{"timeout", models.ProviderTimeout, http.StatusServiceUnavailable, "The bank did not respond in time"},
+		{"rate limited", models.ProviderRateLimited, http.StatusServiceUnavailable, "The bank rate limit was reached"},
+		{"unavailable", models.ProviderUnavailable, http.StatusServiceUnavailable, "The bank is temporarily unavailable"},
+		{"authentication failed", models.ProviderAuthenticationFailed, http.StatusServiceUnavailable, "The gateway could not authenticate with the bank"},
+		{"payment preparation failed", models.PaymentPreparationFailed, http.StatusInternalServerError, "Could not prepare the payment request"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status, response := (models.GatewayError{Code: tc.code}).Response()
 			assert.Equal(t, tc.status, status)
-			assert.Equal(t, tc.response, response)
-		})
-	}
-}
-
-func TestProviderHTTPErrorStatusBoundaries(t *testing.T) {
-	for _, tc := range []struct {
-		name           string
-		providerStatus int
-		merchantStatus int
-	}{
-		{"below error range", 399, http.StatusBadGateway},
-		{"first error status", http.StatusBadRequest, http.StatusBadRequest},
-		{"server error", http.StatusInternalServerError, http.StatusInternalServerError},
-		{"last error status", 599, 599},
-		{"above error range", 600, http.StatusBadGateway},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			status, response := models.ProviderHTTPError(tc.providerStatus).Response()
-			assert.Equal(t, tc.merchantStatus, status)
-			assert.Equal(t, models.PaymentErrorResponse{
-				PaymentStatus: models.StatusDeclined,
-				Message:       "Could not obtain a bank decision",
-			}, response)
+			assert.Equal(t, tc.message, response.Message)
 		})
 	}
 }

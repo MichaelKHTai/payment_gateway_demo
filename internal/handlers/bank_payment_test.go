@@ -44,17 +44,17 @@ func TestBankRetryAndLookup(t *testing.T) {
 		responseCode  int
 		paymentStatus string
 	}{
-		{"bank request timeout", []int{408, 408, 408, 408}, bank.LookupNotFound, nil, "POST 2s POST 4s POST 8s POST", 408, models.StatusDeclined},
-		{"rate limited", []int{429, 429, 429, 429}, bank.LookupNotFound, nil, "POST 2s POST 4s POST 8s POST", 429, models.StatusDeclined},
-		{"bank client timeout", []int{0, 0, 0, 0}, bank.LookupNotFound, nil, "POST 2s POST 4s POST 8s POST", 408, models.StatusDeclined},
+		{"bank request timeout", []int{408, 408, 408, 408}, bank.LookupNotFound, nil, "POST 2s POST 4s POST 8s POST", 503, ""},
+		{"rate limited", []int{429, 429, 429, 429}, bank.LookupNotFound, nil, "POST 2s POST 4s POST 8s POST", 503, ""},
+		{"bank client timeout", []int{0, 0, 0, 0}, bank.LookupNotFound, nil, "POST 2s POST 4s POST 8s POST", 503, ""},
 		{"mixed retry paths", []int{429, 503, 429, 200}, bank.LookupNotFound, nil, "POST 2s POST LOOKUP POST 8s POST", 201, models.StatusAuthorized},
-		{"mixed terminal bank status", []int{429, 503, 408, 504}, bank.LookupNotFound, nil, "POST 2s POST LOOKUP POST 8s POST LOOKUP", 504, models.StatusDeclined},
-		{"lookup after last POST", []int{502, 503, 504, 503}, bank.LookupNotFound, nil, "POST LOOKUP POST LOOKUP POST LOOKUP POST LOOKUP", 503, models.StatusDeclined},
+		{"mixed terminal bank status", []int{429, 503, 408, 504}, bank.LookupNotFound, nil, "POST 2s POST LOOKUP POST 8s POST LOOKUP", 503, ""},
+		{"lookup after last POST", []int{502, 503, 504, 503}, bank.LookupNotFound, nil, "POST LOOKUP POST LOOKUP POST LOOKUP POST LOOKUP", 503, ""},
 		{"confirmed on final lookup", []int{502, 503, 504, 503}, bank.LookupAuthorized, nil, "POST LOOKUP POST LOOKUP POST LOOKUP POST LOOKUP", 201, models.StatusAuthorized},
 		{"confirmed bank decline", []int{504}, bank.LookupDeclined, nil, "POST LOOKUP", 201, models.StatusDeclined},
-		{"pending lookup", []int{502}, bank.LookupPending, nil, "POST LOOKUP", 502, models.StatusDeclined},
-		{"failed lookup", []int{503}, bank.LookupNotFound, errors.New("lookup unreachable"), "POST LOOKUP", 503, models.StatusDeclined},
-		{"other transport error", []int{-1}, bank.LookupNotFound, nil, "POST", 502, models.StatusDeclined},
+		{"pending lookup", []int{502}, bank.LookupPending, nil, "POST LOOKUP", 503, ""},
+		{"failed lookup", []int{503}, bank.LookupNotFound, errors.New("lookup unreachable"), "POST LOOKUP", 503, ""},
+		{"other transport error", []int{-1}, bank.LookupNotFound, nil, "POST", 503, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var posts atomic.Int32
@@ -110,20 +110,23 @@ func TestBankRetryAndLookup(t *testing.T) {
 			handler.PostHandler().ServeHTTP(response, newRetryTestRequest(context.Background()))
 			require.Equal(t, tc.responseCode, response.Code, response.Body.String())
 			assert.Equal(t, tc.events, strings.Join(events, " "))
-			var payment models.PostPaymentResponse
-			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &payment))
-			assert.Equal(t, tc.paymentStatus, payment.PaymentStatus)
 			stored := store.GetSubmission(sent.ReferenceID)
 			require.NotNil(t, stored)
 			assert.Equal(t, imposter.ID, stored.ProviderID)
 			assert.Equal(t, tc.paymentStatus, stored.Payment.PaymentStatus)
 			assert.Equal(t, sent.ReferenceID, stored.Payment.Id)
 			if tc.responseCode == http.StatusCreated {
+				var payment models.PostPaymentResponse
+				require.NoError(t, json.Unmarshal(response.Body.Bytes(), &payment))
+				assert.Equal(t, tc.paymentStatus, payment.PaymentStatus)
 				assert.True(t, stored.Confirmed)
 				assert.Equal(t, sent.ReferenceID, payment.Id)
 				assert.Equal(t, &payment, store.GetPayment(payment.Id))
 			} else {
-				assert.Empty(t, payment.Id)
+				var fields map[string]string
+				require.NoError(t, json.Unmarshal(response.Body.Bytes(), &fields))
+				assert.Len(t, fields, 1)
+				assert.NotEmpty(t, fields["message"])
 				assert.False(t, stored.Confirmed)
 				assert.Nil(t, store.GetPayment(sent.ReferenceID))
 			}

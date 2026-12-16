@@ -98,7 +98,7 @@ func TestProviderRouting(t *testing.T) {
 
 	response := post("2", "GBP", 100)
 	require.Equal(t, http.StatusInternalServerError, response.Code)
-	assert.JSONEq(t, `{"payment_status":"Rejected","message":"Could not process payment"}`, response.Body.String())
+	assert.JSONEq(t, `{"message":"Could not prepare the payment request"}`, response.Body.String())
 	response = post("3", "JPY", 100)
 	require.Equal(t, http.StatusBadRequest, response.Code)
 	assert.JSONEq(t, `{"payment_status":"Rejected","message":"currency must be GBP, USD, or EUR"}`, response.Body.String())
@@ -121,8 +121,8 @@ func TestProviderRouting(t *testing.T) {
 	assert.JSONEq(t, response.Body.String(), get.Body.String())
 
 	response = post("1", "jpy", 101)
-	require.Equal(t, http.StatusBadGateway, response.Code)
-	assert.JSONEq(t, `{"payment_status":"Declined","message":"Could not obtain a bank decision"}`, response.Body.String())
+	require.Equal(t, http.StatusServiceUnavailable, response.Code)
+	assert.JSONEq(t, `{"message":"Could not obtain a bank decision"}`, response.Body.String())
 	assert.EqualValues(t, 2, yenCalls.Load())
 	assert.Zero(t, imposterCalls.Load())
 	failed := store.GetSubmission(yenReference.Load().(string))

@@ -67,14 +67,9 @@ func (h *PaymentsHandler) GetHandler() http.HandlerFunc {
 // @Produce json
 // @Param payment body models.PostPaymentRequest true "Payment request"
 // @Success 201 {object} models.PostPaymentResponse "Authorized or declined"
-// @Failure 400 {object} models.PaymentErrorResponse "Gateway validation failure or bank error"
-// @Failure 408 {object} models.DeclinedPaymentResponse "Bank timeout"
-// @Failure 429 {object} models.DeclinedPaymentResponse "Bank rate limit"
-// @Failure 500 {object} models.PaymentErrorResponse "Gateway rejection or bank error"
-// @Failure 502 {object} models.DeclinedPaymentResponse "The bank did not provide a valid decision"
-// @Failure 503 {object} models.DeclinedPaymentResponse "Bank unavailable"
-// @Failure 504 {object} models.DeclinedPaymentResponse "Bank upstream timeout"
-// @Failure default {object} models.DeclinedPaymentResponse "Other bank error"
+// @Failure 400 {object} models.RejectedPaymentResponse "Invalid payment request"
+// @Failure 500 {object} models.ErrorResponse "The gateway could not prepare the payment request"
+// @Failure 503 {object} models.ErrorResponse "The gateway could not obtain a bank decision"
 // @Router /api/payments [post]
 func (h *PaymentsHandler) PostHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -125,7 +120,6 @@ func (h *PaymentsHandler) PostHandler() http.HandlerFunc {
 		authorized, failure := h.submitPayment(r.Context(), provider, bankRequest, &submission)
 		if failure != nil {
 			status, response := failure.Response()
-			submission.Payment.PaymentStatus = response.PaymentStatus
 			h.storage.SaveSubmission(submission)
 			if r.Context().Err() == nil {
 				writeJSON(w, status, response)

@@ -33,7 +33,7 @@ Keep vendor DTOs, wire field names, authentication, and raw response interpretat
 
 ## Gateway errors
 
-The gateway defines its own errors and maps them to the merchant HTTP status, `payment_status`, and message. Each provider adapter maps its upstream failures to those gateway errors. For example, a provider’s rate-limit response maps to the gateway’s rate-limit error, which returns `429` with `Declined`. The adapter also classifies the recovery action, so providers can follow different retry or lookup rules for the same upstream status.
+Each provider adapter classifies upstream failures and chooses a recovery action, so providers can follow different retry or lookup rules for the same upstream status. If a bank failure ends the submission, the gateway returns `503` with a message describing the reason.
 
 Preserve Imposter Bank’s Step 2 behavior through its mapping, including the existing immediate `4xx` and `5xx` responses. For those status-preserving cases, the gateway’s provider error accepts a validated upstream `4xx` or `5xx` status and supplies its own `Declined` response and message. Request preparation failures use the gateway’s `500` error with `Rejected`.
 
@@ -53,9 +53,9 @@ For local runs, `go run .` loads `testdata/providers.json` and routes to the sim
 | Request | JSON fields `reference_id`, `card_number`, `expiry_date` formatted as `MM/YYYY`, `currency`, `amount`, and `cvv`. Send the gateway UUID as `reference_id`. |
 | Successful response | Require `200 OK` and a valid boolean `authorized`. Map `true` and `false` to confirmed `Authorized` and `Declined`, respectively. |
 | Currencies | `GBP`, `USD`, and `EUR`. A different adapter can declare `JPY` without a gateway-wide currency list. |
-| Retry | `408`, `429`, and a client timeout while the incoming request is still active use delayed retry. A client timeout maps to `408`. Keep the four-POST budget and the `2s`, `4s`, `8s` delays indexed by the overall retry number. |
+| Retry | `408`, `429`, and a client timeout while the incoming request is still active use delayed retry. Keep the four-POST budget and the `2s`, `4s`, `8s` delays indexed by the overall retry number. |
 | Lookup | `502`, `503`, and `504` trigger a lookup by the gateway UUID, including on the last attempt. Keep the Step 2 lookup stub that returns `NotFound` without an HTTP call. |
-| Terminal failures | Other `4xx` and `5xx` end immediately with the upstream status. Unexpected responses and other transport failures end with `502`. Terminal provider failures return `Declined` with a gateway-owned message. Request preparation errors return `500` with `Rejected`. |
+| Terminal failures | Other upstream HTTP errors, unexpected responses, and other transport failures end with `503`. Bank `401` and `403` get a specific authentication message. Request preparation errors return `500`. These responses contain only a gateway-owned message. |
 
 Keep confirmed decisions retrievable with the existing response fields, including four-character card suffixes and `type: verification` for zero amounts. Failed submissions stay internal. See the [Step 1 payment flow](step01-payment-processing-and-retrieval.md) and [Step 2 error handling](step02-reference-id-and-bank-error-mapping.md).
 
@@ -68,8 +68,8 @@ Keep confirmed decisions retrievable with the existing response fields, includin
 
 ## Acceptance checks
 
-- Existing merchant requests reach Imposter Bank for different valid card numbers. An invalid request makes zero provider calls and creates zero records. A test selector returning an unregistered ID produces `500` with `Rejected`, zero provider calls, and zero records.
-- With a test selector that chooses the second adapter, a merchant request with lowercase `jpy` reaches it as `JPY`. The adapter uses its own request and response formats and authentication. It maps an upstream `503` to a gateway `502` with `Declined` and stops after one attempt, while Imposter Bank triggers a lookup. A request for `JPY` routed to Imposter Bank returns `400` with `Rejected`, zero provider calls, and zero records.
+- Existing merchant requests reach Imposter Bank for different valid card numbers. An invalid request makes zero provider calls and creates zero records. A test selector returning an unregistered ID produces `500` with a message, zero provider calls, and zero records.
+- With a test selector that chooses the second adapter, a merchant request with lowercase `jpy` reaches it as `JPY`. The adapter uses its own request and response formats and authentication. An upstream `503` ends the submission after one attempt, with a merchant response of `503` and a message. Imposter Bank uses a lookup for the same upstream response. A request for `JPY` routed to Imposter Bank returns `400` with `Rejected`, zero provider calls, and zero records.
 - Load both adapters from a mock Secret file. Verify that missing or invalid settings produce a startup error and that dummy credentials stay out of diagnostics.
 - Every retry and lookup uses the original provider and UUID. Verify the Step 2 mixed sequence `429 → 503 → 429`, the final-attempt lookup, a confirmed lookup result, and cancellation during a retry wait. A provider failure never triggers authorization through a second provider.
 - Confirmed payments and zero-amount verifications still return `201` and can be retrieved with `200`. Failed submissions remain internally inspectable and return `404` through GET. Verify that merchant responses and stored records exclude raw card credentials and that provider diagnostics follow the existing retention rules.

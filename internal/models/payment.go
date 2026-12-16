@@ -38,16 +38,6 @@ type RejectedPaymentResponse struct {
 	Message       string `json:"message" binding:"required"`
 }
 
-type DeclinedPaymentResponse struct {
-	PaymentStatus string `json:"payment_status" binding:"required" enums:"Declined"`
-	Message       string `json:"message" binding:"required"`
-}
-
-type PaymentErrorResponse struct {
-	PaymentStatus string `json:"payment_status" binding:"required" enums:"Rejected,Declined"`
-	Message       string `json:"message" binding:"required"`
-}
-
 type PaymentSubmission struct {
 	Payment    PostPaymentResponse
 	ProviderID string `json:"-"`

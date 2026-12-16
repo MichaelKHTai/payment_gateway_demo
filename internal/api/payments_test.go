@@ -222,24 +222,27 @@ func TestInvalidPaymentsAreRejectedBeforeBankOrStorage(t *testing.T) {
 }
 
 func TestBankFailureDoesNotCreatePayment(t *testing.T) {
+	const noDecision = "Could not obtain a bank decision"
+	const authFailure = "The gateway could not authenticate with the bank"
 	for _, tc := range []struct {
-		name           string
-		bankStatus     int
-		bankBody       string
-		merchantStatus int
-		paymentStatus  string
-		attempts       int32
+		name       string
+		bankStatus int
+		bankBody   string
+		message    string
+		attempts   int32
 	}{
-		{"unavailable", 503, `{}`, 503, models.StatusDeclined, 4},
-		{"bank expiry error", 400, `{"error_message":"expired at issuer","card_number":"2222405343240020","cvv":12}`, 400, models.StatusDeclined, 1},
-		{"bank diagnostic with card data", 400, `{"error_message":"invalid card 2222\t4053\t4324\t0020 and security code 12"}`, 400, models.StatusDeclined, 1},
-		{"bank not found", 404, `{"error_message":"bank details"}`, 404, models.StatusDeclined, 1},
-		{"bank internal error", 500, `{}`, 500, models.StatusDeclined, 1},
-		{"redirect", 307, `{}`, 502, models.StatusDeclined, 1},
-		{"malformed", 200, `{"authorized":true} {}`, 502, models.StatusDeclined, 1},
-		{"missing decision", 200, `{}`, 502, models.StatusDeclined, 1},
-		{"null decision", 200, `{"authorized":null}`, 502, models.StatusDeclined, 1},
-		{"invalid decision type", 200, `{"authorized":"true"}`, 502, models.StatusDeclined, 1},
+		{"unavailable", 503, `{}`, "The bank is temporarily unavailable", 4},
+		{"bank expiry error", 400, `{"error_message":"expired at issuer","card_number":"2222405343240020","cvv":12}`, noDecision, 1},
+		{"bank diagnostic with card data", 400, `{"error_message":"invalid card 2222\t4053\t4324\t0020 and security code 12"}`, noDecision, 1},
+		{"bank unauthorized", 401, `{"error_message":"invalid token"}`, authFailure, 1},
+		{"bank forbidden", 403, `{"error_message":"insufficient permission"}`, authFailure, 1},
+		{"bank not found", 404, `{"error_message":"bank details"}`, noDecision, 1},
+		{"bank internal error", 500, `{}`, noDecision, 1},
+		{"redirect", 307, `{}`, noDecision, 1},
+		{"malformed", 200, `{"authorized":true} {}`, noDecision, 1},
+		{"missing decision", 200, `{}`, noDecision, 1},
+		{"null decision", 200, `{"authorized":null}`, noDecision, 1},
+		{"invalid decision type", 200, `{"authorized":"true"}`, noDecision, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -263,21 +266,17 @@ func TestBankFailureDoesNotCreatePayment(t *testing.T) {
 			gateway := newImposterTestAPI(t, store, bankServer.URL+"/payments", 2*time.Second)
 			response := httptest.NewRecorder()
 			gateway.router.ServeHTTP(response, bankTestRequest())
-			require.Equal(t, tc.merchantStatus, response.Code, response.Body.String())
+			require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
 			var fields map[string]string
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &fields))
-			assert.Len(t, fields, 2)
-			assert.Equal(t, tc.paymentStatus, fields["payment_status"])
-			assert.NotEmpty(t, fields["message"])
-			assert.NotContains(t, response.Body.String(), "bank details")
-			assert.NotContains(t, response.Body.String(), "expired at issuer")
+			assert.Equal(t, map[string]string{"message": tc.message}, fields)
 			assert.Equal(t, tc.attempts, calls.Load())
 			assert.Zero(t, store.saved.Load())
 			paymentID, ok := reference.Load().(string)
 			require.True(t, ok)
 			record := store.GetSubmission(paymentID)
 			require.NotNil(t, record)
-			assert.Equal(t, tc.paymentStatus, record.Payment.PaymentStatus)
+			assert.Empty(t, record.Payment.PaymentStatus)
 			assert.Equal(t, paymentID, record.Payment.Id)
 			assert.False(t, record.Confirmed)
 			require.Len(t, record.BankErrors, int(tc.attempts))
@@ -320,7 +319,7 @@ func TestBankClientTimeoutRetries(t *testing.T) {
 	assert.EqualValues(t, 2, calls.Load())
 }
 
-func TestGatewayBankRequestSetupFailureIsRejected(t *testing.T) {
+func TestGatewayBankRequestSetupFailure(t *testing.T) {
 	for _, endpoint := range []string{"http://%", "/payments"} {
 		t.Run(endpoint, func(t *testing.T) {
 			store := &trackedPayments{PaymentsRepository: repository.NewPaymentsRepository()}
@@ -329,7 +328,7 @@ func TestGatewayBankRequestSetupFailureIsRejected(t *testing.T) {
 			gateway.router.ServeHTTP(response, bankTestRequest())
 
 			require.Equal(t, http.StatusInternalServerError, response.Code)
-			assert.JSONEq(t, `{"payment_status":"Rejected","message":"Could not process payment"}`, response.Body.String())
+			assert.JSONEq(t, `{"message":"Could not prepare the payment request"}`, response.Body.String())
 			assert.Zero(t, store.saved.Load())
 		})
 	}

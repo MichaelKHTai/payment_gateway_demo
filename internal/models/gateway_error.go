@@ -9,47 +9,31 @@ const (
 	ProviderTimeout
 	ProviderRateLimited
 	ProviderUnavailable
-	ProviderGatewayTimeout
+	ProviderAuthenticationFailed
 	PaymentPreparationFailed
-	providerHTTPFailure
 )
 
 type GatewayError struct {
-	Code           GatewayErrorCode
-	providerStatus int
+	Code GatewayErrorCode
 }
 
-// ProviderHTTPError preserves the status for integrations whose existing
-// merchant contract passes through provider HTTP errors.
-func ProviderHTTPError(status int) GatewayError {
-	if status < 400 || status >= 600 {
-		return GatewayError{Code: ProviderBadGateway}
+func (e GatewayError) Response() (int, ErrorResponse) {
+	if e.Code == PaymentPreparationFailed {
+		return http.StatusInternalServerError, ErrorResponse{Message: "Could not prepare the payment request"}
 	}
-	return GatewayError{Code: providerHTTPFailure, providerStatus: status}
-}
 
-func (e GatewayError) Response() (int, PaymentErrorResponse) {
-	response := PaymentErrorResponse{
-		PaymentStatus: StatusDeclined,
-		Message:       "Could not obtain a bank decision",
-	}
+	var message string
 	switch e.Code {
-	case PaymentPreparationFailed:
-		return http.StatusInternalServerError, PaymentErrorResponse{
-			PaymentStatus: StatusRejected,
-			Message:       "Could not process payment",
-		}
 	case ProviderTimeout:
-		return http.StatusRequestTimeout, response
+		message = "The bank did not respond in time"
 	case ProviderRateLimited:
-		return http.StatusTooManyRequests, response
+		message = "The bank rate limit was reached"
 	case ProviderUnavailable:
-		return http.StatusServiceUnavailable, response
-	case ProviderGatewayTimeout:
-		return http.StatusGatewayTimeout, response
-	case providerHTTPFailure:
-		return e.providerStatus, response
+		message = "The bank is temporarily unavailable"
+	case ProviderAuthenticationFailed:
+		message = "The gateway could not authenticate with the bank"
 	default:
-		return http.StatusBadGateway, response
+		message = "Could not obtain a bank decision"
 	}
+	return http.StatusServiceUnavailable, ErrorResponse{Message: message}
 }

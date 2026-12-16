@@ -14,15 +14,14 @@ Assume the simulator accepts the extra JSON field. Implement the provider status
 
 Use structured bank errors so the gateway can classify each result by HTTP status or transport failure. One submission can make the initial POST and up to three additional POSTs. Both retry paths draw from that budget. For a timeout or rate-limit retry, wait 2 seconds before retry 1, 4 before retry 2, and 8 before retry 3. For example, `429 → 503 → 429` triggers a two-second wait, an immediate retry after a `NotFound` lookup, and an eight-second wait. Use fixed delays for `429` and assume the bank supplies no `Retry-After` header.
 
-| Bank POST result | Gateway action | Merchant response when the submission ends on this result |
-| --- | --- | --- |
-| `200 OK` with a valid `authorized` value | Complete using the bank decision. | `201 Created` with payment details and `payment_status` set to `Authorized` or `Declined`. |
-| `408 Request Timeout`, `429 Too Many Requests`, or a bank client timeout while the incoming request is active | Retry with the fixed delay if budget remains. Treat a bank client timeout as `408`. | After retries are exhausted, return `408` or `429` according to the final result, with `payment_status: "Declined"`. |
-| `502 Bad Gateway`, `503 Service Unavailable`, or `504 Gateway Timeout` | Look up the provider status by `reference_id` on every such result, including the last allowed POST. | A confirmed lookup result returns the normal `201` payment response. Otherwise, when the lookup rules end the submission, return the triggering POST's `502`, `503`, or `504` with `payment_status: "Declined"`. |
-| Any other bank HTTP error, including `400` and `404` | Return immediately. | The bank HTTP status with `payment_status: "Declined"`. |
-| Other transport failure or unexpected bank response, including malformed or incomplete `200` | Return immediately. | `502 Bad Gateway` with `payment_status: "Declined"`. |
+| Bank POST result | Gateway action |
+| --- | --- |
+| `200 OK` with a valid `authorized` value | Complete using the bank decision. |
+| `408 Request Timeout`, `429 Too Many Requests`, or a bank client timeout while the incoming request is active | Retry with the fixed delay if budget remains. |
+| `502 Bad Gateway`, `503 Service Unavailable`, or `504 Gateway Timeout` | Look up the provider status by `reference_id` on every such result, including the last allowed POST. |
+| Other bank HTTP errors, including `401` and `403`, transport failures, or unexpected bank responses | End the submission. |
 
-Merchant error responses contain `payment_status` and a gateway-owned `message`. Gateway errors return `Rejected`. Validation failures return HTTP `400` before creating a record, and internal failures preparing the submission return HTTP `500`. Bank errors return `Declined` after any applicable retries and status lookups. A bank decision returned with `201` includes payment details and is saved as one retrievable payment. When a lookup fails to resolve the outcome, `Declined` describes the gateway's submission outcome and the provider outcome remains unknown.
+When a bank failure ends the submission, the gateway returns `503 Service Unavailable` with a message describing the reason. A confirmed bank decision returns `201` with payment details and `payment_status` set to `Authorized` or `Declined`. Invalid merchant requests return `400` with `payment_status: "Rejected"` and a validation message before creating a record. Internal failures preparing the bank request return `500` with a message.
 
 ## Provider status lookup
 
@@ -33,8 +32,8 @@ Keep the five-second bank client timeout per call. Use the incoming request cont
 ## Acceptance checks
 
 - Check that invalid merchant requests make zero bank calls and create zero records. Check that each valid submission gets its own payment UUID and every bank POST and lookup uses that UUID as `reference_id`. Check that merchant payment details use `id` and that merchant responses exclude the bank error body. Verify that eligible bank error bodies are retained internally and that a body containing card data leaves only the bank HTTP status.
-- Use a test HTTP server for `408`, `429`, `502`, and `504`. Cover `503` with the existing simulator case or a test server. Check the `2s`, `4s`, and `8s` waits, four-POST limit, and final `Declined` response for sustained `408`, `429`, and bank client timeouts. Exercise `429 → 503 → 429` to verify both paths consume the same retry budget.
-- Check that each `502`, `503`, or `504` triggers a lookup using the original UUID, including after the last POST. Verify that `NotFound` on the last lookup yields `Declined`. Use a lookup test double to check that a confirmed decision produces one retrievable payment with a `201` response and that a pending lookup or lookup error stops further POSTs.
-- Check that bank `400`, `404`, and `500` immediately return their HTTP status with `Declined`. Check that other transport failures and malformed bank success responses return `502` with `Declined`. Each case makes one POST and zero lookups.
-- Check that a gateway error preparing the bank request returns `500` with `Rejected` and makes zero bank calls.
+- Use a test HTTP server for `408`, `429`, `502`, and `504`. Cover `503` with the existing simulator case or a test server. Check the `2s`, `4s`, and `8s` waits and four-POST limit. Verify that sustained timeouts and rate limits return `503` with only a message. Exercise `429 → 503 → 429` to verify both paths consume the same retry budget.
+- Check that each `502`, `503`, or `504` triggers a lookup using the original UUID, including after the last POST. Verify that `NotFound` on the last lookup returns the gateway error for the final POST. Use a lookup test double to check that a confirmed decision produces one retrievable payment with a `201` response and that a pending lookup or lookup error stops further POSTs.
+- Check that bank authentication failures, other HTTP errors, transport failures, and malformed success responses return `503` with only a message. Each case makes one POST and zero lookups.
+- Check that a gateway error preparing the bank request returns `500` with only a message and makes zero bank calls.
 - Check that cancellation interrupts a retry wait and prevents another POST. Verify that a valid bank decision after a retry creates one retrievable payment record and ends the retry loop.

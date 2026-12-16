@@ -127,22 +127,21 @@ func transportFailure(ctx context.Context, err error) *bank.AuthorizationFailure
 
 func responseFailure(status int) *bank.AuthorizationFailure {
 	failure := &bank.AuthorizationFailure{Diagnostic: models.BankError{HTTPStatus: status}}
-	var code models.GatewayErrorCode
 	switch status {
 	case http.StatusRequestTimeout:
-		code, failure.Action = models.ProviderTimeout, bank.Retry
+		failure.Error.Code, failure.Action = models.ProviderTimeout, bank.Retry
 	case http.StatusTooManyRequests:
-		code, failure.Action = models.ProviderRateLimited, bank.Retry
+		failure.Error.Code, failure.Action = models.ProviderRateLimited, bank.Retry
+	case http.StatusUnauthorized, http.StatusForbidden:
+		failure.Error.Code = models.ProviderAuthenticationFailed
 	case http.StatusBadGateway:
-		code, failure.Action = models.ProviderBadGateway, bank.Lookup
+		failure.Error.Code, failure.Action = models.ProviderBadGateway, bank.Lookup
 	case http.StatusServiceUnavailable:
-		code, failure.Action = models.ProviderUnavailable, bank.Lookup
+		failure.Error.Code, failure.Action = models.ProviderUnavailable, bank.Lookup
 	case http.StatusGatewayTimeout:
-		code, failure.Action = models.ProviderGatewayTimeout, bank.Lookup
+		failure.Error.Code, failure.Action = models.ProviderTimeout, bank.Lookup
 	default:
-		failure.Error = models.ProviderHTTPError(status)
-		return failure
+		failure.Error.Code = models.ProviderBadGateway
 	}
-	failure.Error = models.GatewayError{Code: code}
 	return failure
 }
